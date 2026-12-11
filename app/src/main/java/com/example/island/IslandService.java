@@ -663,20 +663,47 @@ public class IslandService extends NotificationListenerService {
         return IslandAccess.instance != null || Settings.canDrawOverlays(this);
     }
 
+    // 🔴 FIX: Yahan custom onMeasure add kiya gaya hai jisse Glow full screen na ho
     private FrameLayout wrapGlow(View pillView, boolean fillWidth, float corner) {
         int g = glowPx();
-        FrameLayout f = new FrameLayout(this);
+        FrameLayout f = new FrameLayout(this) {
+            @Override
+            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                int count = getChildCount();
+                int maxHeight = 0;
+                int maxWidth = 0;
+                for (int i = 0; i < count; i++) {
+                    View child = getChildAt(i);
+                    if (child.getVisibility() != GONE) {
+                        measureChildWithMargins(child, widthMeasureSpec, 0, heightMeasureSpec, 0);
+                        if (child != glow) {
+                            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) child.getLayoutParams();
+                            maxWidth = Math.max(maxWidth, child.getMeasuredWidth() + lp.leftMargin + lp.rightMargin);
+                            maxHeight = Math.max(maxHeight, child.getMeasuredHeight() + lp.topMargin + lp.bottomMargin);
+                        }
+                    }
+                }
+                setMeasuredDimension(
+                        resolveSize(maxWidth, widthMeasureSpec),
+                        resolveSize(maxHeight, heightMeasureSpec)
+                );
+                if (glow != null) {
+                    glow.measure(
+                            MeasureSpec.makeMeasureSpec(getMeasuredWidth(), MeasureSpec.EXACTLY),
+                            MeasureSpec.makeMeasureSpec(getMeasuredHeight(), MeasureSpec.EXACTLY)
+                    );
+                }
+            }
+        };
         glow = new Glow(this, g, corner);
         f.addView(glow, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 fillWidth ? FrameLayout.LayoutParams.MATCH_PARENT : FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT);
         lp.setMargins(g, g, g, g);
-        
-        // 🔴 FIX: Layout ko horizontally center karne ke liye gravity set ki gayi hai
-        lp.gravity = Gravity.CENTER_HORIZONTAL | Gravity.TOP;
-        
+        lp.gravity = Gravity.CENTER_HORIZONTAL | Gravity.TOP; 
         f.addView(pillView, lp);
         return f;
     }
@@ -695,8 +722,7 @@ public class IslandService extends NotificationListenerService {
                 type,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                        // 🔴 FIX: Poori screen par blue box hone se rokne ke liye flag change kiya gaya hai
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN // Wapas IN_SCREEN par set kiya
                         | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED,
                 PixelFormat.TRANSLUCENT);
         lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
@@ -811,6 +837,7 @@ public class IslandService extends NotificationListenerService {
         @Override
         protected void onDraw(Canvas cv) {
             float w = getWidth(), hh = getHeight();
+            if (w == 0 || hh == 0) return; // 🔴 Extra safety
             int steps = 8;
             for (int i = steps; i >= 1; i--) {
                 float t = i / (float) (steps + 1);
