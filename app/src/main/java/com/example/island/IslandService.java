@@ -673,6 +673,10 @@ public class IslandService extends NotificationListenerService {
                 fillWidth ? FrameLayout.LayoutParams.MATCH_PARENT : FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT);
         lp.setMargins(g, g, g, g);
+        
+        // 🔴 FIX: Layout ko horizontally center karne ke liye gravity set ki gayi hai
+        lp.gravity = Gravity.CENTER_HORIZONTAL | Gravity.TOP;
+        
         f.addView(pillView, lp);
         return f;
     }
@@ -691,7 +695,8 @@ public class IslandService extends NotificationListenerService {
                 type,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        // 🔴 FIX: Poori screen par blue box hone se rokne ke liye flag change kiya gaya hai
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                         | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED,
                 PixelFormat.TRANSLUCENT);
         lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
@@ -836,7 +841,6 @@ public class IslandService extends NotificationListenerService {
             }
         }
 
-        // 🔴 यहाँ सुधार किया गया है: protected को public कर दिया है
         @Override
         public void onScreenStateChanged(int screenState) {
             super.onScreenStateChanged(screenState);
@@ -909,7 +913,6 @@ public class IslandService extends NotificationListenerService {
             invalidate();
         }
 
-        // 🔴 यहाँ भी सुधार किया गया है: protected को public कर दिया है
         @Override
         public void onScreenStateChanged(int screenState) {
             super.onScreenStateChanged(screenState);
