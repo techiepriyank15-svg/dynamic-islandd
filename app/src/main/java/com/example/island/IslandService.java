@@ -155,7 +155,7 @@ public class IslandService extends NotificationListenerService {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.HORIZONTAL);
         root.setGravity(Gravity.CENTER_VERTICAL);
-        root.setPadding(dp(16), dp(12), dp(20), dp(12)); // Padding thoda badhaya
+        root.setPadding(dp(16), dp(12), dp(20), dp(12));
         GradientDrawable bg = new GradientDrawable();
         bg.setOrientation(GradientDrawable.Orientation.LEFT_RIGHT);
         bg.setColors(GRAD);
@@ -165,7 +165,7 @@ public class IslandService extends NotificationListenerService {
 
         ImageView iv = new ImageView(this);
         if (icon != null) iv.setImageDrawable(icon);
-        root.addView(iv, new LinearLayout.LayoutParams(dp(36), dp(36))); // Icon thoda bada kiya
+        root.addView(iv, new LinearLayout.LayoutParams(dp(36), dp(36)));
 
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -201,7 +201,6 @@ public class IslandService extends NotificationListenerService {
 
         int g = glowPx();
         int screenW = getResources().getDisplayMetrics().widthPixels;
-        // 🔴 Width ko 320 se badhakar 380 kar diya taaki side ka space cover ho
         int windowW = Math.min(screenW - dp(16), dp(380) + 2 * g);
 
         FrameLayout outer = wrapGlow(root, true, dp(28));
@@ -402,7 +401,6 @@ public class IslandService extends NotificationListenerService {
     private LinearLayout buildMusicPill() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        // 🔴 Padding thoda bada kiya taaki box mota lage
         root.setPadding(dp(12), dp(8), dp(12), dp(8));
         bgDrawable = new GradientDrawable();
         bgDrawable.setOrientation(GradientDrawable.Orientation.LEFT_RIGHT);
@@ -417,9 +415,8 @@ public class IslandService extends NotificationListenerService {
         compactRow.setGravity(Gravity.CENTER_VERTICAL);
         artSmall = roundImage(dp(13));
         
-        // 🔴 Art size thoda bada kiya (26 se 30)
         compactRow.addView(artSmall, new LinearLayout.LayoutParams(dp(30), dp(30)));
-        // 🔴 Spacer ko 56 se badhakar 100 kar diya taaki chhota box bhi wide dikhe
+        // Spacer space badhaya
         compactRow.addView(new View(this), new LinearLayout.LayoutParams(dp(100), 1));
         barsSmall = new Bars(this);
         compactRow.addView(barsSmall, new LinearLayout.LayoutParams(dp(20), dp(18)));
@@ -435,7 +432,6 @@ public class IslandService extends NotificationListenerService {
         head.setGravity(Gravity.CENTER_VERTICAL);
         artBig = roundImage(dp(28));
         
-        // 🔴 Art size thoda bada kiya (52 se 56)
         head.addView(artBig, new LinearLayout.LayoutParams(dp(56), dp(56)));
 
         LinearLayout col = new LinearLayout(this);
@@ -443,14 +439,14 @@ public class IslandService extends NotificationListenerService {
         col.setPadding(dp(14), 0, dp(8), 0);
         tvTitle = new TextView(this);
         tvTitle.setTextColor(Color.WHITE);
-        tvTitle.setTextSize(16); // Font thoda bada kiya
+        tvTitle.setTextSize(16); 
         tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
         tvTitle.setSingleLine(true);
         tvTitle.setEllipsize(TextUtils.TruncateAt.END);
         col.addView(tvTitle);
         tvArtist = new TextView(this);
         tvArtist.setTextColor(Color.parseColor("#9DB7E8"));
-        tvArtist.setTextSize(13); // Font thoda bada kiya
+        tvArtist.setTextSize(13); 
         tvArtist.setSingleLine(true);
         tvArtist.setEllipsize(TextUtils.TruncateAt.END);
         col.addView(tvArtist);
@@ -541,9 +537,8 @@ public class IslandService extends NotificationListenerService {
         expandedBox.setVisibility(e ? View.VISIBLE : View.GONE);
         float corner;
         if (e) {
-            pill.setPadding(dp(18), dp(16), dp(18), dp(10)); // Expanded padding badhaya
+            pill.setPadding(dp(18), dp(16), dp(18), dp(10));
             int screenW = getResources().getDisplayMetrics().widthPixels;
-            // 🔴 Expanded width ko bhi 380 kar diya
             pill.setMinimumWidth(Math.min(screenW - dp(16) - 2 * glowPx(), dp(380)));
             bgDrawable.setOrientation(GradientDrawable.Orientation.TL_BR);
             corner = dp(34);
@@ -551,7 +546,6 @@ public class IslandService extends NotificationListenerService {
             h.post(tick);
         } else {
             pill.setPadding(dp(12), dp(8), dp(12), dp(8));
-            // 🔴 Compact mode me bhi minimum width set ki taaki side space cover ho
             pill.setMinimumWidth(dp(180)); 
             bgDrawable.setOrientation(GradientDrawable.Orientation.LEFT_RIGHT);
             corner = dp(22);
@@ -689,13 +683,14 @@ public class IslandService extends NotificationListenerService {
                 ? WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
                 : WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
                 
+        // 🔴 FIX: NO_LIMITS hatakar wapas IN_SCREEN kar diya gaya hai
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 width,
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 type,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                         | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED,
                 PixelFormat.TRANSLUCENT);
                 
