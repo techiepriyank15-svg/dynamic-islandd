@@ -32,6 +32,7 @@ import android.text.TextUtils;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.ScaleGestureDetector; // 🔴 Naya Import
 import android.view.View;
 import android.view.ViewOutlineProvider;
 import android.view.WindowManager;
@@ -79,6 +80,10 @@ public class IslandService extends NotificationListenerService {
     private Ctl btnPrev, btnPlay, btnNext;
     private ObjectAnimator glowPulse;
 
+    // 🔴 नए वेरिएबल्स फिंगर से रीसाइज़ करने के लिए
+    private ScaleGestureDetector scaleDetector;
+    private int customWidth = -1;
+
     private final Runnable notifHide = this::collapseNotif;
     private final Runnable collapseR = () -> setExpanded(false);
     private final Runnable pauseHide = () -> {
@@ -101,6 +106,36 @@ public class IslandService extends NotificationListenerService {
     public void onListenerConnected() {
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         msm = (MediaSessionManager) getSystemService(Context.MEDIA_SESSION_SERVICE);
+        
+        // 🔴 Pinch to Zoom (Fingers se resize) setup
+        scaleDetector = new ScaleGestureDetector(this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            @Override
+            public boolean onScale(ScaleGestureDetector detector) {
+                if (island == null || curWm == null) return false;
+                WindowManager.LayoutParams lp = (WindowManager.LayoutParams) island.getLayoutParams();
+                
+                if (customWidth == -1) {
+                    customWidth = lp.width > 0 ? lp.width : getResources().getDisplayMetrics().widthPixels;
+                }
+                
+                int newWidth = (int) (customWidth * detector.getScaleFactor());
+                int screenW = getResources().getDisplayMetrics().widthPixels;
+                int minW = dp(200);
+                int maxW = screenW; // Poori screen tak stretch ho sakta hai
+                
+                if (newWidth > minW && newWidth < maxW) {
+                    customWidth = newWidth;
+                    lp.width = customWidth;
+                    curWm.updateViewLayout(island, lp);
+                    
+                    if (pill != null) {
+                        pill.setMinimumWidth(customWidth - 2 * glowPx());
+                    }
+                }
+                return true;
+            }
+        });
+
         try {
             ComponentName cn = new ComponentName(this, IslandService.class);
             msm.addOnActiveSessionsChangedListener(sessL, cn, h);
@@ -202,8 +237,7 @@ public class IslandService extends NotificationListenerService {
         int g = glowPx();
         int screenW = getResources().getDisplayMetrics().widthPixels;
         
-        // 🔴 Notification ki width badha di
-        int windowW = Math.min(screenW - dp(4), dp(460) + 2 * g);
+        int windowW = customWidth > 0 ? customWidth : Math.min(screenW - dp(8), dp(460) + 2 * g);
 
         FrameLayout outer = wrapGlow(root, true, dp(28));
         outer.setAlpha(0f);
@@ -385,7 +419,12 @@ public class IslandService extends NotificationListenerService {
         glowPulse.setInterpolator(new LinearInterpolator());
 
         outer.setAlpha(0f);
-        if (!addWindow(outer, FrameLayout.LayoutParams.WRAP_CONTENT)) return;
+        
+        int g = glowPx();
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int initialW = customWidth > 0 ? customWidth : Math.min(screenW - dp(8), dp(460) + 2 * g);
+
+        if (!addWindow(outer, initialW)) return;
         island = outer;
         pill = p;
         mode = MUSIC;
@@ -418,7 +457,7 @@ public class IslandService extends NotificationListenerService {
         artSmall = roundImage(dp(13));
         
         compactRow.addView(artSmall, new LinearLayout.LayoutParams(dp(30), dp(30)));
-        compactRow.addView(new View(this), new LinearLayout.LayoutParams(dp(100), 1));
+        compactRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f)); // Spacer weight badha diya taaki stretch ho
         barsSmall = new Bars(this);
         compactRow.addView(barsSmall, new LinearLayout.LayoutParams(dp(20), dp(18)));
         root.addView(compactRow);
@@ -537,20 +576,20 @@ public class IslandService extends NotificationListenerService {
         compactRow.setVisibility(e ? View.GONE : View.VISIBLE);
         expandedBox.setVisibility(e ? View.VISIBLE : View.GONE);
         float corner;
+        
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int targetWidth = customWidth > 0 ? customWidth : (screenW - dp(16));
+        
         if (e) {
             pill.setPadding(dp(18), dp(16), dp(18), dp(10));
-            int screenW = getResources().getDisplayMetrics().widthPixels;
-            
-            // 🔴 Yahan width extend ki gayi hai (16 se 4 kiya aur 380 se 460 kiya)
-            pill.setMinimumWidth(Math.min(screenW - dp(4) - 2 * glowPx(), dp(460)));
-            
+            pill.setMinimumWidth(targetWidth - 2 * glowPx());
             bgDrawable.setOrientation(GradientDrawable.Orientation.TL_BR);
             corner = dp(34);
             h.removeCallbacks(tick);
             h.post(tick);
         } else {
             pill.setPadding(dp(12), dp(8), dp(12), dp(8));
-            pill.setMinimumWidth(dp(180)); 
+            pill.setMinimumWidth(targetWidth - 2 * glowPx()); 
             bgDrawable.setOrientation(GradientDrawable.Orientation.LEFT_RIGHT);
             corner = dp(22);
             h.removeCallbacks(tick);
@@ -751,6 +790,7 @@ public class IslandService extends NotificationListenerService {
         });
     }
 
+    // 🔴 Touch Listener me ScaleGestureDetector add kiya
     private void attachTap(View v, final Runnable single, final Runnable dbl) {
         final GestureDetector gd = new GestureDetector(this,
                 new GestureDetector.SimpleOnGestureListener() {
@@ -771,7 +811,11 @@ public class IslandService extends NotificationListenerService {
                         return true;
                     }
                 });
-        v.setOnTouchListener((view, ev) -> gd.onTouchEvent(ev));
+        v.setOnTouchListener((view, ev) -> {
+            if (scaleDetector != null) scaleDetector.onTouchEvent(ev);
+            gd.onTouchEvent(ev);
+            return true;
+        });
     }
 
     private void removeNow() {
