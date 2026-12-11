@@ -201,7 +201,9 @@ public class IslandService extends NotificationListenerService {
 
         int g = glowPx();
         int screenW = getResources().getDisplayMetrics().widthPixels;
-        int windowW = Math.min(screenW - dp(16), dp(380) + 2 * g);
+        
+        // 🔴 Notification ki width badha di
+        int windowW = Math.min(screenW - dp(4), dp(460) + 2 * g);
 
         FrameLayout outer = wrapGlow(root, true, dp(28));
         outer.setAlpha(0f);
@@ -416,7 +418,6 @@ public class IslandService extends NotificationListenerService {
         artSmall = roundImage(dp(13));
         
         compactRow.addView(artSmall, new LinearLayout.LayoutParams(dp(30), dp(30)));
-        // Spacer space badhaya
         compactRow.addView(new View(this), new LinearLayout.LayoutParams(dp(100), 1));
         barsSmall = new Bars(this);
         compactRow.addView(barsSmall, new LinearLayout.LayoutParams(dp(20), dp(18)));
@@ -539,7 +540,10 @@ public class IslandService extends NotificationListenerService {
         if (e) {
             pill.setPadding(dp(18), dp(16), dp(18), dp(10));
             int screenW = getResources().getDisplayMetrics().widthPixels;
-            pill.setMinimumWidth(Math.min(screenW - dp(16) - 2 * glowPx(), dp(380)));
+            
+            // 🔴 Yahan width extend ki gayi hai (16 se 4 kiya aur 380 se 460 kiya)
+            pill.setMinimumWidth(Math.min(screenW - dp(4) - 2 * glowPx(), dp(460)));
+            
             bgDrawable.setOrientation(GradientDrawable.Orientation.TL_BR);
             corner = dp(34);
             h.removeCallbacks(tick);
@@ -657,7 +661,6 @@ public class IslandService extends NotificationListenerService {
         return IslandAccess.instance != null || Settings.canDrawOverlays(this);
     }
 
-    // 🔴 FIX: Yahan custom onMeasure wapas add kiya gaya hai jo background ko screen size hone se rokega
     private FrameLayout wrapGlow(View pillView, boolean fillWidth, float corner) {
         int g = glowPx();
         FrameLayout f = new FrameLayout(this) {
@@ -666,11 +669,9 @@ public class IslandService extends NotificationListenerService {
                 int width = 0;
                 int height = 0;
 
-                // 1. Pehle pillView ko measure karo (asli content)
                 measureChildWithMargins(pillView, widthMeasureSpec, 0, heightMeasureSpec, 0);
                 FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) pillView.getLayoutParams();
 
-                // 2. Width aur Height nikaalo
                 if (fillWidth) {
                     width = MeasureSpec.getSize(widthMeasureSpec);
                 } else {
@@ -678,13 +679,11 @@ public class IslandService extends NotificationListenerService {
                 }
                 height = pillView.getMeasuredHeight() + lp.topMargin + lp.bottomMargin;
 
-                // 3. FrameLayout ko force karo ki wo sirf itna hi bada ho
                 setMeasuredDimension(
                         resolveSize(width, widthMeasureSpec),
                         resolveSize(height, heightMeasureSpec)
                 );
 
-                // 4. Glow ko majboori mein exactly itna hi bada karo (MATCH_PARENT ko override karke)
                 if (glow != null) {
                     glow.measure(
                             MeasureSpec.makeMeasureSpec(getMeasuredWidth(), MeasureSpec.EXACTLY),
