@@ -657,9 +657,43 @@ public class IslandService extends NotificationListenerService {
         return IslandAccess.instance != null || Settings.canDrawOverlays(this);
     }
 
+    // 🔴 FIX: Yahan custom onMeasure wapas add kiya gaya hai jo background ko screen size hone se rokega
     private FrameLayout wrapGlow(View pillView, boolean fillWidth, float corner) {
         int g = glowPx();
-        FrameLayout f = new FrameLayout(this);
+        FrameLayout f = new FrameLayout(this) {
+            @Override
+            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                int width = 0;
+                int height = 0;
+
+                // 1. Pehle pillView ko measure karo (asli content)
+                measureChildWithMargins(pillView, widthMeasureSpec, 0, heightMeasureSpec, 0);
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) pillView.getLayoutParams();
+
+                // 2. Width aur Height nikaalo
+                if (fillWidth) {
+                    width = MeasureSpec.getSize(widthMeasureSpec);
+                } else {
+                    width = pillView.getMeasuredWidth() + lp.leftMargin + lp.rightMargin;
+                }
+                height = pillView.getMeasuredHeight() + lp.topMargin + lp.bottomMargin;
+
+                // 3. FrameLayout ko force karo ki wo sirf itna hi bada ho
+                setMeasuredDimension(
+                        resolveSize(width, widthMeasureSpec),
+                        resolveSize(height, heightMeasureSpec)
+                );
+
+                // 4. Glow ko majboori mein exactly itna hi bada karo (MATCH_PARENT ko override karke)
+                if (glow != null) {
+                    glow.measure(
+                            MeasureSpec.makeMeasureSpec(getMeasuredWidth(), MeasureSpec.EXACTLY),
+                            MeasureSpec.makeMeasureSpec(getMeasuredHeight(), MeasureSpec.EXACTLY)
+                    );
+                }
+            }
+        };
+        
         glow = new Glow(this, g, corner);
         f.addView(glow, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -683,7 +717,6 @@ public class IslandService extends NotificationListenerService {
                 ? WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
                 : WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
                 
-        // 🔴 FIX: NO_LIMITS hatakar wapas IN_SCREEN kar diya gaya hai
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 width,
                 WindowManager.LayoutParams.WRAP_CONTENT,
