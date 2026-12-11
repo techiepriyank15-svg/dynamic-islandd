@@ -32,7 +32,7 @@ import android.text.TextUtils;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.MotionEvent;
-import android.view.ScaleGestureDetector; // 🔴 Naya Import
+import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.view.ViewOutlineProvider;
 import android.view.WindowManager;
@@ -74,15 +74,17 @@ public class IslandService extends NotificationListenerService {
     private GradientDrawable bgDrawable;
     private LinearLayout compactRow, expandedBox;
     private ImageView artSmall, artBig;
-    private TextView tvTitle, tvArtist, tvPos, tvTotal;
+    private TextView tvTitle, tvArtist, tvPos, tvTotal, compactTitle; // 🔴 compactTitle add kiya
     private ProgBar progress;
     private Bars barsSmall, barsBig;
     private Ctl btnPrev, btnPlay, btnNext;
     private ObjectAnimator glowPulse;
 
-    // 🔴 नए वेरिएबल्स फिंगर से रीसाइज़ करने के लिए
     private ScaleGestureDetector scaleDetector;
-    private int customWidth = -1;
+    
+    // 🔴 Dono modes ke liye alag-alag width variables
+    private int compactWidth = -1;
+    private int expandedWidth = -1;
 
     private final Runnable notifHide = this::collapseNotif;
     private final Runnable collapseR = () -> setExpanded(false);
@@ -107,29 +109,28 @@ public class IslandService extends NotificationListenerService {
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         msm = (MediaSessionManager) getSystemService(Context.MEDIA_SESSION_SERVICE);
         
-        // 🔴 Pinch to Zoom (Fingers se resize) setup
         scaleDetector = new ScaleGestureDetector(this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override
             public boolean onScale(ScaleGestureDetector detector) {
                 if (island == null || curWm == null) return false;
                 WindowManager.LayoutParams lp = (WindowManager.LayoutParams) island.getLayoutParams();
-                
-                if (customWidth == -1) {
-                    customWidth = lp.width > 0 ? lp.width : getResources().getDisplayMetrics().widthPixels;
-                }
-                
-                int newWidth = (int) (customWidth * detector.getScaleFactor());
                 int screenW = getResources().getDisplayMetrics().widthPixels;
-                int minW = dp(200);
-                int maxW = screenW; // Poori screen tak stretch ho sakta hai
-                
-                if (newWidth > minW && newWidth < maxW) {
-                    customWidth = newWidth;
-                    lp.width = customWidth;
-                    curWm.updateViewLayout(island, lp);
-                    
-                    if (pill != null) {
-                        pill.setMinimumWidth(customWidth - 2 * glowPx());
+
+                if (expanded) {
+                    if (expandedWidth <= 0) expandedWidth = lp.width > 0 ? lp.width : dp(360);
+                    int newWidth = (int) (expandedWidth * detector.getScaleFactor());
+                    if (newWidth > dp(250) && newWidth < screenW) {
+                        expandedWidth = newWidth;
+                        lp.width = expandedWidth;
+                        curWm.updateViewLayout(island, lp);
+                    }
+                } else {
+                    if (compactWidth <= 0) compactWidth = lp.width > 0 ? lp.width : dp(240);
+                    int newWidth = (int) (compactWidth * detector.getScaleFactor());
+                    if (newWidth > dp(180) && newWidth < screenW) {
+                        compactWidth = newWidth;
+                        lp.width = compactWidth;
+                        curWm.updateViewLayout(island, lp);
                     }
                 }
                 return true;
@@ -236,8 +237,7 @@ public class IslandService extends NotificationListenerService {
 
         int g = glowPx();
         int screenW = getResources().getDisplayMetrics().widthPixels;
-        
-        int windowW = customWidth > 0 ? customWidth : Math.min(screenW - dp(8), dp(460) + 2 * g);
+        int windowW = Math.min(screenW - dp(16), dp(400) + 2 * g);
 
         FrameLayout outer = wrapGlow(root, true, dp(28));
         outer.setAlpha(0f);
@@ -411,7 +411,7 @@ public class IslandService extends NotificationListenerService {
         }
 
         LinearLayout p = buildMusicPill();
-        FrameLayout outer = wrapGlow(p, false, dp(20));
+        FrameLayout outer = wrapGlow(p, true, dp(20)); // 🔴 fillWidth = true kiya gaya hai
         glowPulse = ObjectAnimator.ofFloat(glow, View.ALPHA, 0.45f, 1f);
         glowPulse.setDuration(1400);
         glowPulse.setRepeatMode(ObjectAnimator.REVERSE);
@@ -422,7 +422,12 @@ public class IslandService extends NotificationListenerService {
         
         int g = glowPx();
         int screenW = getResources().getDisplayMetrics().widthPixels;
-        int initialW = customWidth > 0 ? customWidth : Math.min(screenW - dp(8), dp(460) + 2 * g);
+        
+        // Default sizes set karna
+        if (expandedWidth <= 0) expandedWidth = Math.min(screenW - dp(16), dp(380));
+        if (compactWidth <= 0) compactWidth = dp(240);
+
+        int initialW = expandedWidth;
 
         if (!addWindow(outer, initialW)) return;
         island = outer;
@@ -457,7 +462,19 @@ public class IslandService extends NotificationListenerService {
         artSmall = roundImage(dp(13));
         
         compactRow.addView(artSmall, new LinearLayout.LayoutParams(dp(30), dp(30)));
-        compactRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f)); // Spacer weight badha diya taaki stretch ho
+
+        // 🔴 Chhote pill me text add kiya
+        compactTitle = new TextView(this);
+        compactTitle.setTextColor(Color.WHITE);
+        compactTitle.setTextSize(13);
+        compactTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        compactTitle.setSingleLine(true);
+        compactTitle.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams ctlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        ctlp.leftMargin = dp(10);
+        ctlp.rightMargin = dp(10);
+        compactRow.addView(compactTitle, ctlp);
+
         barsSmall = new Bars(this);
         compactRow.addView(barsSmall, new LinearLayout.LayoutParams(dp(20), dp(18)));
         root.addView(compactRow);
@@ -530,10 +547,10 @@ public class IslandService extends NotificationListenerService {
         ctl.addView(btnPrev, slp);
         ctl.addView(btnPlay, plp2);
         ctl.addView(btnNext, slp);
-        LinearLayout.LayoutParams ctlp = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams ctlp2 = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        ctlp.topMargin = dp(4);
-        expandedBox.addView(ctl, ctlp);
+        ctlp2.topMargin = dp(4);
+        expandedBox.addView(ctl, ctlp2);
         root.addView(expandedBox);
 
         btnPrev.setOnClickListener(v -> {
@@ -575,30 +592,32 @@ public class IslandService extends NotificationListenerService {
         expanded = e;
         compactRow.setVisibility(e ? View.GONE : View.VISIBLE);
         expandedBox.setVisibility(e ? View.VISIBLE : View.GONE);
-        float corner;
-        
+
+        WindowManager.LayoutParams lp = (WindowManager.LayoutParams) island.getLayoutParams();
         int screenW = getResources().getDisplayMetrics().widthPixels;
-        int targetWidth = customWidth > 0 ? customWidth : (screenW - dp(16));
-        
+
         if (e) {
+            if (expandedWidth <= 0) expandedWidth = Math.min(screenW - dp(16), dp(380));
+            lp.width = expandedWidth;
             pill.setPadding(dp(18), dp(16), dp(18), dp(10));
-            pill.setMinimumWidth(targetWidth - 2 * glowPx());
             bgDrawable.setOrientation(GradientDrawable.Orientation.TL_BR);
-            corner = dp(34);
+            bgDrawable.setCornerRadius(dp(34));
+            if (glow != null) glow.setCorner(dp(34));
             h.removeCallbacks(tick);
             h.post(tick);
         } else {
+            if (compactWidth <= 0) compactWidth = dp(240);
+            lp.width = compactWidth;
             pill.setPadding(dp(12), dp(8), dp(12), dp(8));
-            pill.setMinimumWidth(targetWidth - 2 * glowPx()); 
             bgDrawable.setOrientation(GradientDrawable.Orientation.LEFT_RIGHT);
-            corner = dp(22);
+            bgDrawable.setCornerRadius(dp(22));
+            if (glow != null) glow.setCorner(dp(22));
             h.removeCallbacks(tick);
             h.removeCallbacks(collapseR);
         }
-        bgDrawable.setCornerRadius(corner);
-        if (glow != null) glow.setCorner(corner);
+
+        try { curWm.updateViewLayout(island, lp); } catch (Exception ignored) {}
         applyAnim();
-        pill.requestLayout();
         popIn(island);
     }
 
@@ -608,7 +627,10 @@ public class IslandService extends NotificationListenerService {
         String title = m == null ? null : m.getString(MediaMetadata.METADATA_KEY_TITLE);
         String artist = m == null ? null : m.getString(MediaMetadata.METADATA_KEY_ARTIST);
         if (artist == null && m != null) artist = m.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST);
-        tvTitle.setText(title == null ? "Playing" : title);
+        
+        // 🔴 Dono jagah text set kiya
+        if (compactTitle != null) compactTitle.setText(title == null ? "Playing" : title);
+        if (tvTitle != null) tvTitle.setText(title == null ? "Playing" : title);
         tvArtist.setText(artist == null ? "" : artist);
 
         Bitmap bmp = null;
@@ -790,7 +812,6 @@ public class IslandService extends NotificationListenerService {
         });
     }
 
-    // 🔴 Touch Listener me ScaleGestureDetector add kiya
     private void attachTap(View v, final Runnable single, final Runnable dbl) {
         final GestureDetector gd = new GestureDetector(this,
                 new GestureDetector.SimpleOnGestureListener() {
@@ -839,6 +860,7 @@ public class IslandService extends NotificationListenerService {
         expandedBox = null;
         progress = null;
         tvTitle = null;
+        compactTitle = null;
     }
 
     private ImageView roundImage(final int radius) {
