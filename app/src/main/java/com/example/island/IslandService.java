@@ -3,6 +3,7 @@ package com.example.island;
 import android.animation.ObjectAnimator;
 import android.animation.PropertyValuesHolder;
 import android.animation.ValueAnimator;
+import android.annotation.SuppressLint;                       // [NEW]
 import android.app.Notification;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
@@ -11,6 +12,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.database.Cursor;                               // [NEW]
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -27,14 +29,19 @@ import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
+import android.net.Uri;                                       // [NEW]
 import android.os.BatteryManager;
+import android.os.Build;                                      // [NEW]
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.ContactsContract;                     // [NEW]
 import android.provider.Settings;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
+import android.telecom.TelecomManager;                        // [NEW]
+import android.telephony.TelephonyManager;                    // [NEW]
 import android.text.TextUtils;
 import android.view.GestureDetector;
 import android.view.Gravity;
@@ -88,7 +95,7 @@ public class IslandService extends NotificationListenerService {
             new Skin("Dark Plum \u2192 Lavender Blue", new int[]{0xFF2A0F2E, 0xFF4A3A8A, 0xFF8FA8FF}, 0xFFB6C4FF),
     };
 
-    private static final int GREEN = 0xFF00C853; 
+    private static final int GREEN = 0xFF00C853;
     private static final int RED = 0xFFF44336;
     private static final int SUB_TEXT = 0xCCFFFFFF;
 
@@ -99,7 +106,8 @@ public class IslandService extends NotificationListenerService {
     private static final String[] DIALPAD_WORDS = {"dialpad", "keypad"};
     private static final String[] DIALER_PKGS = {"com.android.incallui", "com.google.android.dialer",
             "com.android.dialer", "com.samsung.android.incallui", "com.coloros.phone",
-            "com.oplus.phone", "com.android.phone", "com.android.server.telecom"};
+            "com.oplus.phone", "com.android.phone", "com.android.server.telecom",
+            "com.oplus.dialer", "com.oplus.incallui", "com.coloros.dialer"};   // [CHANGED] Oppo packages added
 
     static volatile IslandService instance;
 
@@ -141,7 +149,7 @@ public class IslandService extends NotificationListenerService {
     private String callKey;
     private CharSequence callTitle, callText;
     private PendingIntent callOpenPi, callAnswerPi, callDeclinePi;
-    private PendingIntent callMutePi, callSpeakerPi, callDialpadPi; // New PendingIntents
+    private PendingIntent callMutePi, callSpeakerPi, callDialpadPi;
     private long callWhen;
     private int callSerial;
 
@@ -149,6 +157,7 @@ public class IslandService extends NotificationListenerService {
     private boolean isSpeakerOn = false;
 
     private boolean powerRegistered;
+    private boolean phoneRegistered;                          // [NEW]
 
     private final Runnable notifHide = this::collapseNotif;
     private final Runnable collapseR = () -> setExpanded(false);
@@ -196,6 +205,164 @@ public class IslandService extends NotificationListenerService {
         }
     };
 
+    // ======================= [NEW] PHONE STATE (ring pe popup ke liye) =======================
+
+    private final BroadcastReceiver phoneRx = new BroadcastReceiver() {
+        @Override
+        @SuppressWarnings("deprecation")
+        public void onReceive(Context context, Intent intent) {
+            if (!TelephonyManager.ACTION_PHONE_STATE_CHANGED.equals(intent.getAction())) return;
+            final String st = intent.getStringExtra(TelephonyManager.EXTRA_STATE);
+            final String num = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER);
+            if (TelephonyManager.EXTRA_STATE_RINGING.equals(st)) {
+                h.post(() -> onPhoneRinging(num));
+            } else if (TelephonyManager.EXTRA_STATE_OFFHOOK.equals(st)) {
+                h.post(() -> onPhoneOffhook());
+            } else if (TelephonyManager.EXTRA_STATE_IDLE.equals(st)) {
+                h.post(() -> onPhoneIdle());
+            }
+        }
+    };
+
+    private String displayName(String num) {
+        if (TextUtils.isEmpty(num)) return "Private Number";
+        try (Cursor c = getContentResolver().query(
+                Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(num)),
+                new String[]{ContactsContract.PhoneLookup.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) return c.getString(0);
+        } catch (Exception ignored) { }
+        return num;
+    }
+
+    private void onPhoneRinging(String num) {
+        if (callDemo) return;
+        String name = displayName(num);
+        if (callActive && callIncoming && mode == CALL) {
+            // 2nd broadcast me number aata hai -> title update
+            if ("phone".equals(callKey) && !TextUtils.isEmpty(num)) {
+                callTitle = name;
+                showCall();
+            }
+            return;
+        }
+        callActive = true;
+        callDemo = false;
+        callKey = "phone";
+        callIncoming = true;
+        callTitle = name;
+        callText = "Incoming call";
+        callOpenPi = null; callAnswerPi = null; callDeclinePi = null;
+        callMutePi = null; callSpeakerPi = null; callDialpadPi = null;
+        callWhen = System.currentTimeMillis();
+        isMuted = false;
+        isSpeakerOn = false;
+        showCall();
+    }
+
+    private void onPhoneOffhook() {
+        if (callDemo) return;
+        if (callActive && callIncoming) {
+            // call pick ho gayi
+            callIncoming = false;
+            callWhen = System.currentTimeMillis();
+            showCall();
+        } else if (!callActive) {
+            // outgoing call
+            callActive = true;
+            callKey = "phone";
+            callIncoming = false;
+            callTitle = "On call";
+            callText = "Ongoing call";
+            callWhen = System.currentTimeMillis();
+            isMuted = false;
+            isSpeakerOn = false;
+            showCall();
+        }
+    }
+
+    private void onPhoneIdle() {
+        if (callDemo || !callActive) return;
+        callActive = false;
+        callKey = null;
+        h.removeCallbacks(callTimeout);
+        resetCallAudio();
+        if (mode == CALL) removeNow();
+        restoreBase();
+    }
+
+    private void resetCallAudio() {
+        try {
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                am.setMicrophoneMute(false);
+                am.setSpeakerphoneOn(false);
+            }
+        } catch (Exception ignored) { }
+        isMuted = false;
+        isSpeakerOn = false;
+    }
+
+    // ======================= [NEW] CALL CONTROL HELPERS =======================
+
+    private TelecomManager telecom() {
+        return (TelecomManager) getSystemService(Context.TELECOM_SERVICE);
+    }
+
+    @SuppressLint({"MissingPermission", "NewApi"})
+    private void answerCall() {
+        if (callAnswerPi != null) { fire(callAnswerPi); return; }
+        try { telecom().acceptRingingCall(); } catch (Exception ignored) { }
+    }
+
+    @SuppressLint({"MissingPermission", "NewApi"})
+    private void endCall() {
+        if (callDeclinePi != null) { fire(callDeclinePi); return; }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) telecom().endCall();
+        } catch (Exception ignored) { }
+    }
+
+    @SuppressLint("MissingPermission")
+    private void openInCallScreen(boolean dialpad) {
+        try {
+            telecom().showInCallScreen(dialpad);
+            return;
+        } catch (Exception ignored) { }
+        fire(callOpenPi);
+    }
+
+    private void toggleMuteAudio() {
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (am != null) {
+            isMuted = !isMuted;
+            am.setMicrophoneMute(isMuted);
+        }
+    }
+
+    private void onSpeakerClick(CallActionBtn btn) {
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        boolean want = !isSpeakerOn;
+        boolean ok = false;
+        if (am != null) {
+            try {
+                am.setSpeakerphoneOn(want);
+                ok = am.isSpeakerphoneOn() == want;
+            } catch (Exception ignored) { }
+        }
+        if (ok) {
+            isSpeakerOn = want;
+            btn.setActive(want);
+        } else if (callSpeakerPi != null) {
+            fire(callSpeakerPi);
+            isSpeakerOn = want;
+            btn.setActive(want);
+        } else {
+            openInCallScreen(false);
+        }
+    }
+
+    // ==========================================================================================
+
     @Override
     public void onListenerConnected() {
         instance = this;
@@ -210,6 +377,14 @@ public class IslandService extends NotificationListenerService {
             f.addAction(Intent.ACTION_POWER_DISCONNECTED);
             registerReceiver(powerRx, f);
             powerRegistered = true;
+        }
+
+        // [NEW] phone state receiver
+        if (!phoneRegistered) {
+            try {
+                registerReceiver(phoneRx, new IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED));
+                phoneRegistered = true;
+            } catch (Exception ignored) { }
         }
 
         scaleDetector = new ScaleGestureDetector(this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -263,6 +438,11 @@ public class IslandService extends NotificationListenerService {
         if (powerRegistered) {
             try { unregisterReceiver(powerRx); } catch (Exception ignored) { }
             powerRegistered = false;
+        }
+        // [NEW]
+        if (phoneRegistered) {
+            try { unregisterReceiver(phoneRx); } catch (Exception ignored) { }
+            phoneRegistered = false;
         }
         h.post(this::removeNow);
     }
@@ -525,8 +705,12 @@ public class IslandService extends NotificationListenerService {
         final long when = n.when;
 
         h.post(() -> {
-            if (callActive && !callDemo && key != null && key.equals(callKey)
-                    && incoming == callIncoming && mode == CALL) {
+            // [CHANGED] phone-state se bana popup ho to usi ko adopt karo, dobara mat dikhao
+            boolean sameCall = callActive && !callDemo && incoming == callIncoming && mode == CALL
+                    && ((key != null && key.equals(callKey)) || "phone".equals(callKey));
+            if (sameCall) {
+                callKey = key;
+                callOpenPi = open;
                 callAnswerPi = fAnswer;
                 callDeclinePi = fDecline;
                 callMutePi = fMute;
@@ -559,7 +743,7 @@ public class IslandService extends NotificationListenerService {
             callDemo = true;
             callKey = "demo";
             callIncoming = incoming;
-            callTitle = incoming ? "Private Number" : "Rahul Sharma"; 
+            callTitle = incoming ? "Private Number" : "Rahul Sharma";
             callText = incoming ? "Incoming call" : "Ongoing call";
             callOpenPi = null;
             callAnswerPi = null;
@@ -569,30 +753,6 @@ public class IslandService extends NotificationListenerService {
             isMuted = false; isSpeakerOn = false;
             showCall();
         });
-    }
-
-    private void toggleMuteAudio() {
-        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-        if (am != null) {
-            isMuted = !isMuted;
-            am.setMicrophoneMute(isMuted);
-        }
-    }
-
-    private void toggleSpeakerAudio() {
-        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-        if (am != null) {
-            isSpeakerOn = !isSpeakerOn;
-            am.setSpeakerphoneOn(isSpeakerOn);
-        }
-    }
-
-    private void openDialerApp() {
-        try {
-            Intent i = new Intent(Intent.ACTION_DIAL);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(i);
-        } catch (Exception ignored) { }
     }
 
     private void showCall() {
@@ -625,6 +785,7 @@ public class IslandService extends NotificationListenerService {
             t1.setTextSize(17);
             t1.setTypeface(Typeface.DEFAULT_BOLD);
             t1.setSingleLine(true);
+            t1.setEllipsize(TextUtils.TruncateAt.END);                // [CHANGED] naam clip na ho
             t1.setText(TextUtils.isEmpty(callTitle) ? "Unknown" : callTitle);
             col.addView(t1);
             TextView t2 = new TextView(this);
@@ -635,37 +796,38 @@ public class IslandService extends NotificationListenerService {
             col.addView(t2);
             root.addView(col, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-            boolean showBtns = callDemo || callDeclinePi != null || callAnswerPi != null;
+            boolean showBtns = true;                                   // [CHANGED] buttons hamesha dikhao
             if (showBtns) {
                 CallActionBtn dec = new CallActionBtn(this, CallActionBtn.TYPE_END);
                 CallActionBtn acc = new CallActionBtn(this, CallActionBtn.TYPE_ANSWER);
                 LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(dp(50), dp(50));
                 bl.leftMargin = dp(4);
-                
+
                 root.addView(acc, bl);
                 root.addView(dec, new LinearLayout.LayoutParams(bl));
-                
+
                 acc.setScaleX(0f); acc.setScaleY(0f); acc.setAlpha(0f);
                 dec.setScaleX(0f); dec.setScaleY(0f); dec.setAlpha(0f);
 
                 acc.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(300).setStartDelay(100).start();
                 dec.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(300).setStartDelay(250).start();
-                
+
+                // [CHANGED] decline / answer ab TelecomManager fallback ke saath
                 dec.setOnClickListener(v -> {
-                    fire(callDeclinePi);
+                    endCall();
                     endCallSoon(serial, 700);
                 });
                 acc.setOnClickListener(v -> {
-                    fire(callAnswerPi);
+                    answerCall();
                     h.postDelayed(() -> {
                         if (serial == callSerial) {
                             callIncoming = false;
                             callWhen = System.currentTimeMillis();
                             showCall();
                         }
-                    }, 800); 
+                    }, 800);
                 });
-                
+
                 ObjectAnimator pulse = ObjectAnimator.ofPropertyValuesHolder(acc,
                         PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.1f),
                         PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.1f));
@@ -688,12 +850,13 @@ public class IslandService extends NotificationListenerService {
             LinearLayout infoCol = new LinearLayout(this);
             infoCol.setOrientation(LinearLayout.VERTICAL);
             infoCol.setPadding(dp(12), 0, dp(8), 0);
-            
+
             TextView t1 = new TextView(this);
             t1.setTextColor(Color.WHITE);
             t1.setTextSize(16);
             t1.setTypeface(Typeface.DEFAULT_BOLD);
             t1.setSingleLine(true);
+            t1.setEllipsize(TextUtils.TruncateAt.END);
             t1.setText(TextUtils.isEmpty(callTitle) ? "On call" : callTitle);
             infoCol.addView(t1);
 
@@ -706,7 +869,7 @@ public class IslandService extends NotificationListenerService {
             chrono.setBase(SystemClock.elapsedRealtime() - age);
             chrono.start();
             infoCol.addView(chrono);
-            
+
             topRow.addView(infoCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
             WaveView wave = new WaveView(this, sk.accent);
@@ -724,7 +887,6 @@ public class IslandService extends NotificationListenerService {
             CallActionBtn speakerBtn = new CallActionBtn(this, CallActionBtn.TYPE_SPEAKER);
             CallActionBtn endBtn = new CallActionBtn(this, CallActionBtn.TYPE_END);
 
-            // Restore initial UI state based on flags
             if (isMuted) muteBtn.toggle();
             if (isSpeakerOn) speakerBtn.toggle();
 
@@ -735,33 +897,32 @@ public class IslandService extends NotificationListenerService {
             btnRow.addView(muteBtn, btnLp);
             btnRow.addView(dialpadBtn, new LinearLayout.LayoutParams(btnLp));
             btnRow.addView(speakerBtn, new LinearLayout.LayoutParams(btnLp));
-            
+
             LinearLayout.LayoutParams endLp = new LinearLayout.LayoutParams(btnLp);
             endLp.leftMargin = dp(8);
             btnRow.addView(endBtn, endLp);
 
             root.addView(btnRow);
 
-            // ACTUAL BUTTON WORKING LOGIC
+            // mute (pehle jaisa, ye chal raha tha)
             muteBtn.setOnClickListener(v -> {
                 muteBtn.toggle();
                 if (callMutePi != null) fire(callMutePi);
                 else toggleMuteAudio();
             });
-            
-            speakerBtn.setOnClickListener(v -> {
-                speakerBtn.toggle();
-                if (callSpeakerPi != null) fire(callSpeakerPi);
-                else toggleSpeakerAudio();
-            });
-            
+
+            // [CHANGED] speaker
+            speakerBtn.setOnClickListener(v -> onSpeakerClick(speakerBtn));
+
+            // [CHANGED] dialpad -> in-call keypad khulega
             dialpadBtn.setOnClickListener(v -> {
                 if (callDialpadPi != null) fire(callDialpadPi);
-                else openDialerApp();
+                else openInCallScreen(true);
             });
-            
+
+            // [CHANGED] end call
             endBtn.setOnClickListener(v -> {
-                fire(callDeclinePi);
+                endCall();
                 endCallSoon(serial, 500);
             });
         }
@@ -1413,7 +1574,7 @@ public class IslandService extends NotificationListenerService {
             this.isUnknown = isUnknown;
             bgPaint.setColor(themeColor);
             bgPaint.setStyle(Paint.Style.FILL);
-            
+
             iconPaint.setColor(Color.WHITE);
             iconPaint.setStyle(Paint.Style.FILL);
         }
@@ -1447,7 +1608,7 @@ public class IslandService extends NotificationListenerService {
                 miniBg.setColor(bgPaint.getColor());
                 miniBorder.setColor(Color.WHITE);
             }
-            
+
             miniBorder.setStyle(Paint.Style.STROKE);
             miniBorder.setStrokeWidth(2f * d);
 
@@ -1488,13 +1649,13 @@ public class IslandService extends NotificationListenerService {
         CallActionBtn(Context c, int type) {
             super(c);
             this.type = type;
-            
+
             if (type == TYPE_END || type == TYPE_ANSWER) {
                 bg.setColor(type == TYPE_END ? RED : GREEN);
             } else {
                 bg.setColor(0x33FFFFFF);
             }
-            
+
             icon.setColor(Color.WHITE);
             icon.setStyle(Paint.Style.STROKE);
             icon.setStrokeCap(Paint.Cap.ROUND);
@@ -1506,6 +1667,11 @@ public class IslandService extends NotificationListenerService {
             bg.setColor(active ? Color.WHITE : 0x33FFFFFF);
             icon.setColor(active ? Color.BLACK : Color.WHITE);
             invalidate();
+        }
+
+        // [NEW]
+        public void setActive(boolean a) {
+            if (active != a) toggle();
         }
 
         @Override
@@ -1540,12 +1706,12 @@ public class IslandService extends NotificationListenerService {
 
             cv.save();
             cv.translate(cx, cy);
-            float s = r * 0.45f; 
+            float s = r * 0.45f;
 
             if (type == TYPE_END) {
                 icon.setStyle(Paint.Style.FILL);
                 Path p = new Path();
-                p.moveTo(-s * 0.9f, -s * 0.15f); 
+                p.moveTo(-s * 0.9f, -s * 0.15f);
                 p.quadTo(0, -s * 0.65f, s * 0.9f, -s * 0.15f);
                 p.lineTo(s * 0.7f, s * 0.35f);
                 p.quadTo(0, -s * 0.15f, -s * 0.7f, s * 0.35f);
@@ -1561,7 +1727,7 @@ public class IslandService extends NotificationListenerService {
                 cv.drawLine(-ex, ey, -ex, ey + s * 0.6f, icon);
             } else if (type == TYPE_MUTE) {
                 icon.setStyle(Paint.Style.FILL_AND_STROKE);
-                cv.drawRoundRect(new RectF(-s * 0.4f, -s * 0.8f, s * 0.4f, s * 0.8f), s*0.4f, s*0.4f, icon);
+                cv.drawRoundRect(new RectF(-s * 0.4f, -s * 0.8f, s * 0.4f, s * 0.8f), s * 0.4f, s * 0.4f, icon);
                 cv.drawArc(new RectF(-s * 1.2f, -s * 1.2f, s * 1.2f, s * 1.2f), -45, 90, false, icon);
                 cv.drawLine(0, s * 0.9f, 0, s * 1.4f, icon);
                 cv.drawLine(-s * 0.6f, s * 1.4f, s * 0.6f, s * 1.4f, icon);
@@ -1616,13 +1782,13 @@ public class IslandService extends NotificationListenerService {
             float t = SystemClock.uptimeMillis() / 200f;
             float bw = 2.5f * d;
             float gap = 2f * d;
-            
+
             for (int i = 0; i < 4; i++) {
                 float f = 0.3f + 0.7f * (0.5f + 0.5f * (float) Math.sin(t + i * 1.2f));
                 float bh = hh * f * 0.7f;
                 float x = cx - (4 * bw + 3 * gap) / 2f + i * (bw + gap);
                 float top = cy - bh / 2f;
-                cv.drawRoundRect(new RectF(x, top, x + bw, top + bh), bw/2f, bw/2f, p);
+                cv.drawRoundRect(new RectF(x, top, x + bw, top + bh), bw / 2f, bw / 2f, p);
             }
             postInvalidateDelayed(60);
         }
