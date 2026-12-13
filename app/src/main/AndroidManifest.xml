@@ -3,6 +3,9 @@
 
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    
+    <!-- YE NAYI PERMISSION ADD KARNI HAI MUTE/SPEAKER KE LIYE -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
     <application
         android:label="Dynamic Island">
