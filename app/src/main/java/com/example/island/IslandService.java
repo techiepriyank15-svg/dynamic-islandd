@@ -1,11 +1,16 @@
 package com.example.island;
 
 import android.animation.ObjectAnimator;
+import android.animation.PropertyValuesHolder;
+import android.animation.ValueAnimator;
 import android.app.Notification;
 import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -21,6 +26,7 @@ import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
+import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -38,6 +44,7 @@ import android.view.ViewOutlineProvider;
 import android.view.WindowManager;
 import android.view.animation.LinearInterpolator;
 import android.view.animation.OvershootInterpolator;
+import android.widget.Chronometer;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -49,23 +56,68 @@ import java.util.Locale;
 
 public class IslandService extends NotificationListenerService {
 
-    private static final int NONE = 0, NOTIF = 1, MUSIC = 2;
+    private static final int NONE = 0, NOTIF = 1, MUSIC = 2, CALL = 3;
     private static final long NOTIF_MS = 4000;
     private static final long EXPAND_MS = 4000;
     private static final long PAUSE_KEEP_MS = 8000;
-    private static final int[] GRAD = {0xFF000000, 0xFF0A1A3A, 0xFF1D4FD7};
+
+    static final String PREFS = "island";
+    static final String KEY_THEME = "theme";
+
+    // ---------- colour themes ----------
+
+    static class Skin {
+        final String name;
+        final int[] colors;
+        final int accent;
+
+        Skin(String name, int[] colors, int accent) {
+            this.name = name;
+            this.colors = colors;
+            this.accent = accent;
+        }
+    }
+
+    static final Skin[] SKINS = {
+            new Skin("Black \u2192 Blue (default)", new int[]{0xFF000000, 0xFF0A1A3A, 0xFF1D4FD7}, 0xFF5AB0FF),
+            new Skin("Midnight \u2192 Electric Cyan", new int[]{0xFF050B1F, 0xFF0A3350, 0xFF00B8D4}, 0xFF00E5FF),
+            new Skin("Charcoal \u2192 Royal Purple", new int[]{0xFF16161A, 0xFF2D1B4E, 0xFF6D28D9}, 0xFFA78BFA),
+            new Skin("Jet Black \u2192 Neon Teal", new int[]{0xFF000000, 0xFF053B3A, 0xFF00C9A7}, 0xFF2DF5D5),
+            new Skin("Deep Indigo \u2192 Hot Pink", new int[]{0xFF1A1050, 0xFF6B1B7A, 0xFFFF2D87}, 0xFFFF6FB1),
+            new Skin("Dark Slate \u2192 Emerald", new int[]{0xFF1E293B, 0xFF0F4D3A, 0xFF10B981}, 0xFF34D399),
+            new Skin("Black \u2192 Sunset Orange", new int[]{0xFF000000, 0xFF5A1E0A, 0xFFFF6A1A}, 0xFFFF9F5A),
+            new Skin("Dark Plum \u2192 Lavender Blue", new int[]{0xFF2A0F2E, 0xFF4A3A8A, 0xFF8FA8FF}, 0xFFB6C4FF),
+    };
+
+    private static final int GREEN = 0xFF22C55E;
+    private static final int RED = 0xFFEF4444;
+    private static final int SUB_TEXT = 0xCCFFFFFF;
+
+    private static final String[] ANSWER_WORDS = {"answer", "accept", "pick up", "receive"};
+    private static final String[] DECLINE_WORDS = {"decline", "reject", "dismiss", "hang up", "hangup",
+            "end call", "ignore", "disconnect"};
+    private static final String[] DIALER_PKGS = {"com.android.incallui", "com.google.android.dialer",
+            "com.android.dialer", "com.samsung.android.incallui", "com.coloros.phone",
+            "com.oplus.phone", "com.android.phone", "com.android.server.telecom"};
+
+    static volatile IslandService instance;
 
     private final Handler h = new Handler(Looper.getMainLooper());
+    private SharedPreferences prefs;
+    private int autoIdx = -1;
+    private Skin curSkin = SKINS[0];
+
     private WindowManager wm;
     private WindowManager curWm;
     private MediaSessionManager msm;
 
-    private View island;          
-    private LinearLayout pill;    
+    private View island;          // window root (glow + pill)
+    private LinearLayout pill;    // music pill
     private Glow glow;
     private int mode = NONE;
     private boolean expanded = false;
 
+    // music
     private MediaController mc;
     private boolean musicActive = false;
     private String lastExpandedKey = "";
@@ -74,23 +126,40 @@ public class IslandService extends NotificationListenerService {
     private GradientDrawable bgDrawable;
     private LinearLayout compactRow, expandedBox;
     private ImageView artSmall, artBig;
-    private TextView tvTitle, tvArtist, tvPos, tvTotal, compactTitle; // 🔴 compactTitle add kiya
+    private TextView tvTitle, tvArtist, tvPos, tvTotal, compactTitle;
     private ProgBar progress;
     private Bars barsSmall, barsBig;
     private Ctl btnPrev, btnPlay, btnNext;
-    private ObjectAnimator glowPulse;
+    private ObjectAnimator glowPulse, answerPulse;
+    private Chronometer chrono;
 
     private ScaleGestureDetector scaleDetector;
-    
-    // 🔴 Dono modes ke liye alag-alag width variables
     private int compactWidth = -1;
     private int expandedWidth = -1;
+
+    // call
+    private boolean callActive, callIncoming, callDemo;
+    private String callKey;
+    private CharSequence callTitle, callText;
+    private Drawable callIcon;
+    private PendingIntent callOpenPi, callAnswerPi, callDeclinePi;
+    private long callWhen;
+    private int callSerial;
+
+    private boolean powerRegistered;
 
     private final Runnable notifHide = this::collapseNotif;
     private final Runnable collapseR = () -> setExpanded(false);
     private final Runnable pauseHide = () -> {
         musicActive = false;
         if (mode == MUSIC) removeNow();
+    };
+    private final Runnable callTimeout = () -> {
+        callActive = false;
+        callDemo = false;
+        callKey = null;
+        if (mode == CALL) removeNow();
+        restoreBase();
     };
     private final Runnable tick = new Runnable() {
         @Override
@@ -102,17 +171,51 @@ public class IslandService extends NotificationListenerService {
 
     private final MediaSessionManager.OnActiveSessionsChangedListener sessL = this::onSessions;
 
+    private final SharedPreferences.OnSharedPreferenceChangeListener prefL = (sp, key) -> {
+        if (KEY_THEME.equals(key)) {
+            h.post(() -> {
+                if (mode == MUSIC) {
+                    removeNow();
+                    restoreBase();
+                }
+            });
+        }
+    };
+
+    private final BroadcastReceiver powerRx = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            String a = intent.getAction();
+            if (Intent.ACTION_POWER_CONNECTED.equals(a)) {
+                h.postDelayed(() -> showCharging(true), 600);
+            } else if (Intent.ACTION_POWER_DISCONNECTED.equals(a)) {
+                h.postDelayed(() -> showCharging(false), 300);
+            }
+        }
+    };
+
     // ---------- lifecycle ----------
 
     @Override
     public void onListenerConnected() {
+        instance = this;
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         msm = (MediaSessionManager) getSystemService(Context.MEDIA_SESSION_SERVICE);
-        
+        prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        prefs.registerOnSharedPreferenceChangeListener(prefL);
+
+        if (!powerRegistered) {
+            IntentFilter f = new IntentFilter();
+            f.addAction(Intent.ACTION_POWER_CONNECTED);
+            f.addAction(Intent.ACTION_POWER_DISCONNECTED);
+            registerReceiver(powerRx, f);
+            powerRegistered = true;
+        }
+
         scaleDetector = new ScaleGestureDetector(this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override
             public boolean onScale(ScaleGestureDetector detector) {
-                if (island == null || curWm == null) return false;
+                if (mode != MUSIC || island == null || curWm == null) return false;
                 WindowManager.LayoutParams lp = (WindowManager.LayoutParams) island.getLayoutParams();
                 int screenW = getResources().getDisplayMetrics().widthPixels;
 
@@ -146,12 +249,70 @@ public class IslandService extends NotificationListenerService {
 
     @Override
     public void onListenerDisconnected() {
+        cleanup();
+    }
+
+    @Override
+    public void onDestroy() {
+        cleanup();
+        super.onDestroy();
+    }
+
+    private void cleanup() {
+        instance = null;
         try { if (msm != null) msm.removeOnActiveSessionsChangedListener(sessL); } catch (Exception ignored) { }
         for (Watch w : watches) {
             try { w.c.unregisterCallback(w); } catch (Exception ignored) { }
         }
         watches.clear();
+        if (prefs != null) prefs.unregisterOnSharedPreferenceChangeListener(prefL);
+        if (powerRegistered) {
+            try { unregisterReceiver(powerRx); } catch (Exception ignored) { }
+            powerRegistered = false;
+        }
         h.post(this::removeNow);
+    }
+
+    // ---------- themes ----------
+
+    private Skin pickSkin() {
+        if (prefs == null) prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        int sel = prefs.getInt(KEY_THEME, 0);
+        if (sel >= SKINS.length) {
+            autoIdx = (autoIdx + 1) % SKINS.length;
+            return SKINS[autoIdx];
+        }
+        return SKINS[Math.max(0, sel)];
+    }
+
+    private GradientDrawable skinBg(Skin sk, int cornerPx, GradientDrawable.Orientation o) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setOrientation(o);
+        bg.setColors(sk.colors);
+        bg.setCornerRadius(cornerPx);
+        bg.setStroke(dp(1), (sk.accent & 0x00FFFFFF) | 0x66000000);
+        return bg;
+    }
+
+    private LinearLayout card(Skin sk, int cornerDp) {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.HORIZONTAL);
+        root.setGravity(Gravity.CENTER_VERTICAL);
+        root.setBackground(skinBg(sk, dp(cornerDp), GradientDrawable.Orientation.LEFT_RIGHT));
+        return root;
+    }
+
+    private void presentCard(View root, int cornerDp, int maxWidthDp, int glowColor) {
+        int g = glowPx();
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int windowW = Math.min(screenW - dp(16), dp(maxWidthDp) + 2 * g);
+        FrameLayout outer = wrapGlow(root, true, dp(cornerDp), glowColor);
+        outer.setAlpha(0f);
+        if (!addWindow(outer, windowW)) return;
+        island = outer;
+        mode = NOTIF;
+        popIn(outer);
+        h.postDelayed(notifHide, NOTIF_MS);
     }
 
     // ---------- notifications ----------
@@ -161,10 +322,44 @@ public class IslandService extends NotificationListenerService {
                 || (n.extras != null && n.extras.containsKey(Notification.EXTRA_MEDIA_SESSION));
     }
 
+    private boolean isDialerPkg(String pkg) {
+        for (String p : DIALER_PKGS) {
+            if (p.equals(pkg)) return true;
+        }
+        return false;
+    }
+
+    private boolean isCall(StatusBarNotification sbn, Notification n) {
+        if (Notification.CATEGORY_CALL.equals(n.category)) return true;
+        return isDialerPkg(sbn.getPackageName()) && (n.fullScreenIntent != null || sbn.isOngoing());
+    }
+
+    private boolean hasWord(String text, String[] words) {
+        for (String w : words) {
+            if (text.contains(w)) return true;
+        }
+        return false;
+    }
+
+    private boolean hasAction(Notification n, String[] words) {
+        if (n.actions == null) return false;
+        for (Notification.Action a : n.actions) {
+            if (a != null && a.title != null
+                    && hasWord(a.title.toString().toLowerCase(Locale.ROOT), words)) return true;
+        }
+        return false;
+    }
+
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
         Notification n = sbn.getNotification();
         if (n == null) return;
+
+        if (isCall(sbn, n)) {
+            handleCall(sbn, n);
+            return;
+        }
+
         if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
         if (sbn.isOngoing() || isMedia(n)) return;
         if (!canShow()) return;
@@ -184,20 +379,29 @@ public class IslandService extends NotificationListenerService {
         h.post(() -> showNotif(title, text, ic, pi));
     }
 
+    @Override
+    public void onNotificationRemoved(StatusBarNotification sbn) {
+        if (sbn == null) return;
+        final String k = sbn.getKey();
+        h.post(() -> {
+            if (callActive && !callDemo && k != null && k.equals(callKey)) {
+                callActive = false;
+                callKey = null;
+                h.removeCallbacks(callTimeout);
+                if (mode == CALL) removeNow();
+                restoreBase();
+            }
+        });
+    }
+
     private void showNotif(CharSequence title, CharSequence text, Drawable icon, PendingIntent pi) {
+        if (mode == CALL && callIncoming) return;
         removeNow();
         if (wm == null) wm = (WindowManager) getSystemService(WINDOW_SERVICE);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.HORIZONTAL);
-        root.setGravity(Gravity.CENTER_VERTICAL);
+        Skin sk = pickSkin();
+        LinearLayout root = card(sk, 28);
         root.setPadding(dp(16), dp(12), dp(20), dp(12));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setOrientation(GradientDrawable.Orientation.LEFT_RIGHT);
-        bg.setColors(GRAD);
-        bg.setCornerRadius(dp(28));
-        bg.setStroke(dp(1), Color.parseColor("#665AB0FF"));
-        root.setBackground(bg);
 
         ImageView iv = new ImageView(this);
         if (icon != null) iv.setImageDrawable(icon);
@@ -217,7 +421,7 @@ public class IslandService extends NotificationListenerService {
         col.addView(tt);
 
         TextView tx = new TextView(this);
-        tx.setTextColor(Color.parseColor("#A9C1F0"));
+        tx.setTextColor(SUB_TEXT);
         tx.setTextSize(13);
         tx.setMaxLines(2);
         tx.setEllipsize(TextUtils.TruncateAt.END);
@@ -227,26 +431,14 @@ public class IslandService extends NotificationListenerService {
         root.addView(col, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
+        // double tap = open the app
         attachTap(root, null, () -> {
-            if (pi != null) {
-                try { pi.send(); } catch (Exception ignored) { }
-            }
+            fire(pi);
             removeNow();
-            restoreMusic();
+            restoreBase();
         });
 
-        int g = glowPx();
-        int screenW = getResources().getDisplayMetrics().widthPixels;
-        int windowW = Math.min(screenW - dp(16), dp(400) + 2 * g);
-
-        FrameLayout outer = wrapGlow(root, true, dp(28));
-        outer.setAlpha(0f);
-        if (!addWindow(outer, windowW)) return;
-        island = outer;
-        mode = NOTIF;
-        popIn(outer);
-
-        h.postDelayed(notifHide, NOTIF_MS);
+        presentCard(root, 28, 400, sk.accent);
     }
 
     private void collapseNotif() {
@@ -257,10 +449,291 @@ public class IslandService extends NotificationListenerService {
                 .withEndAction(() -> {
                     if (island == v) {
                         removeNow();
-                        restoreMusic();
+                        restoreBase();
                     }
                 })
                 .start();
+    }
+
+    private void fire(PendingIntent pi) {
+        if (pi == null) return;
+        try { pi.send(); } catch (Exception ignored) { }
+    }
+
+    // ---------- charging ----------
+
+    private void showCharging(boolean plugged) {
+        if (!canShow()) return;
+        if (mode == CALL && callIncoming) return;
+        if (wm == null) wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+
+        Intent bi = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        int level = bi == null ? -1 : bi.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+        int scale = bi == null ? 100 : bi.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+        int plug = bi == null ? 0 : bi.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+        int pct = level < 0 || scale <= 0 ? 0 : Math.round(level * 100f / scale);
+        String how = (plug & BatteryManager.BATTERY_PLUGGED_WIRELESS) != 0 ? "Wireless charger"
+                : (plug & BatteryManager.BATTERY_PLUGGED_AC) != 0 ? "AC charger"
+                : (plug & BatteryManager.BATTERY_PLUGGED_USB) != 0 ? "USB" : "Plugged in";
+
+        removeNow();
+        Skin sk = pickSkin();
+        LinearLayout root = card(sk, 28);
+        root.setPadding(dp(16), dp(12), dp(20), dp(12));
+
+        root.addView(new BatteryView(this, pct, plugged), new LinearLayout.LayoutParams(dp(54), dp(28)));
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(14), 0, dp(8), 0);
+        TextView t1 = new TextView(this);
+        t1.setTextColor(Color.WHITE);
+        t1.setTextSize(15);
+        t1.setTypeface(Typeface.DEFAULT_BOLD);
+        t1.setText(plugged ? "Charging" : "Unplugged");
+        col.addView(t1);
+        TextView t2 = new TextView(this);
+        t2.setTextColor(SUB_TEXT);
+        t2.setTextSize(12);
+        t2.setText(plugged ? how : "Charger disconnected");
+        col.addView(t2);
+        root.addView(col, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView t3 = new TextView(this);
+        t3.setTextColor(Color.WHITE);
+        t3.setTextSize(20);
+        t3.setTypeface(Typeface.DEFAULT_BOLD);
+        t3.setText(pct + "%");
+        root.addView(t3);
+
+        presentCard(root, 28, 330, plugged ? 0xFF34D399 : sk.accent);
+    }
+
+    void demoCharging() {
+        h.post(() -> showCharging(true));
+    }
+
+    // ---------- calls ----------
+
+    private void handleCall(StatusBarNotification sbn, Notification n) {
+        if (!canShow()) return;
+        final boolean incoming = n.fullScreenIntent != null || hasAction(n, ANSWER_WORDS);
+        final String key = sbn.getKey();
+        final CharSequence title = n.extras.getCharSequence(Notification.EXTRA_TITLE);
+        final CharSequence text = n.extras.getCharSequence(Notification.EXTRA_TEXT);
+
+        PendingIntent answer = null, decline = null;
+        if (n.actions != null) {
+            for (Notification.Action a : n.actions) {
+                if (a == null || a.actionIntent == null || a.title == null) continue;
+                String t = a.title.toString().toLowerCase(Locale.ROOT);
+                if (hasWord(t, ANSWER_WORDS)) answer = a.actionIntent;
+                else if (hasWord(t, DECLINE_WORDS)) decline = a.actionIntent;
+            }
+        }
+        final PendingIntent fAnswer = answer, fDecline = decline;
+        final PendingIntent open = n.fullScreenIntent != null ? n.fullScreenIntent : n.contentIntent;
+        final long when = n.when;
+
+        Drawable icon = null;
+        try {
+            icon = getPackageManager().getApplicationIcon(sbn.getPackageName());
+        } catch (Exception ignored) { }
+        final Drawable ic = icon;
+
+        h.post(() -> {
+            if (callActive && !callDemo && key != null && key.equals(callKey)
+                    && incoming == callIncoming && mode == CALL) {
+                callAnswerPi = fAnswer;
+                callDeclinePi = fDecline;
+                return;
+            }
+            callActive = true;
+            callDemo = false;
+            callKey = key;
+            callIncoming = incoming;
+            callTitle = title;
+            callText = text;
+            callIcon = ic;
+            callOpenPi = open;
+            callAnswerPi = fAnswer;
+            callDeclinePi = fDecline;
+            callWhen = when;
+            showCall();
+        });
+    }
+
+    void demoCall(final boolean incoming) {
+        h.post(() -> {
+            callActive = true;
+            callDemo = true;
+            callKey = "demo";
+            callIncoming = incoming;
+            callTitle = "Rahul Sharma";
+            callText = incoming ? "Incoming call" : "On call";
+            callIcon = getDrawable(android.R.drawable.sym_action_call);
+            callOpenPi = null;
+            callAnswerPi = null;
+            callDeclinePi = null;
+            callWhen = System.currentTimeMillis();
+            showCall();
+        });
+    }
+
+    private void showCall() {
+        if (!canShow()) return;
+        if (wm == null) wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        removeNow();
+        callSerial++;
+        final int serial = callSerial;
+        Skin sk = pickSkin();
+
+        LinearLayout root = card(sk, callIncoming ? 32 : 24);
+        Runnable openCall = () -> fire(callOpenPi);
+
+        if (callIncoming) {
+            root.setPadding(dp(14), dp(10), dp(14), dp(10));
+
+            FrameLayout avatar = new FrameLayout(this);
+            avatar.addView(new RingView(this, GREEN), new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            ImageView iv = roundImage(dp(20));
+            if (callIcon != null) iv.setImageDrawable(callIcon);
+            avatar.addView(iv, new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.CENTER));
+            root.addView(avatar, new LinearLayout.LayoutParams(dp(64), dp(64)));
+
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.setPadding(dp(12), 0, dp(6), 0);
+            TextView t1 = new TextView(this);
+            t1.setTextColor(Color.WHITE);
+            t1.setTextSize(17);
+            t1.setTypeface(Typeface.DEFAULT_BOLD);
+            t1.setSingleLine(true);
+            t1.setEllipsize(TextUtils.TruncateAt.END);
+            t1.setText(TextUtils.isEmpty(callTitle) ? "Unknown caller" : callTitle);
+            col.addView(t1);
+            TextView t2 = new TextView(this);
+            t2.setTextColor(0xFF86EFAC);
+            t2.setTextSize(13);
+            t2.setSingleLine(true);
+            t2.setEllipsize(TextUtils.TruncateAt.END);
+            t2.setText(TextUtils.isEmpty(callText) ? "Incoming call" : callText);
+            col.addView(t2);
+            root.addView(col, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            boolean showBtns = callDemo || callDeclinePi != null || callAnswerPi != null;
+            if (showBtns) {
+                CallBtn dec = new CallBtn(this, false);
+                CallBtn acc = new CallBtn(this, true);
+                LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(dp(48), dp(48));
+                bl.leftMargin = dp(8);
+                root.addView(dec, bl);
+                root.addView(acc, new LinearLayout.LayoutParams(bl));
+                dec.setOnClickListener(v -> {
+                    fire(callDeclinePi);
+                    endCallSoon(serial, 700);
+                });
+                acc.setOnClickListener(v -> {
+                    fire(callAnswerPi);
+                    endCallSoon(serial, 2500);
+                });
+                answerPulse = ObjectAnimator.ofPropertyValuesHolder(acc,
+                        PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.12f),
+                        PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.12f));
+                answerPulse.setDuration(650);
+                answerPulse.setRepeatMode(ObjectAnimator.REVERSE);
+                answerPulse.setRepeatCount(ObjectAnimator.INFINITE);
+            }
+        } else {
+            root.setPadding(dp(12), dp(8), dp(10), dp(8));
+
+            ImageView iv = roundImage(dp(15));
+            if (callIcon != null) iv.setImageDrawable(callIcon);
+            root.addView(iv, new LinearLayout.LayoutParams(dp(30), dp(30)));
+
+            TextView t1 = new TextView(this);
+            t1.setTextColor(Color.WHITE);
+            t1.setTextSize(14);
+            t1.setTypeface(Typeface.DEFAULT_BOLD);
+            t1.setSingleLine(true);
+            t1.setEllipsize(TextUtils.TruncateAt.END);
+            t1.setText(TextUtils.isEmpty(callTitle) ? "On call" : callTitle);
+            LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            tl.leftMargin = dp(10);
+            tl.rightMargin = dp(8);
+            root.addView(t1, tl);
+
+            chrono = new Chronometer(this);
+            chrono.setTextColor(0xFF4ADE80);
+            chrono.setTextSize(14);
+            chrono.setTypeface(Typeface.DEFAULT_BOLD);
+            long now = System.currentTimeMillis();
+            long age = (callWhen > 0 && callWhen <= now) ? now - callWhen : 0;
+            chrono.setBase(SystemClock.elapsedRealtime() - age);
+            chrono.start();
+            root.addView(chrono);
+
+            if (callDeclinePi != null || callDemo) {
+                CallBtn hang = new CallBtn(this, false);
+                LinearLayout.LayoutParams hl = new LinearLayout.LayoutParams(dp(34), dp(34));
+                hl.leftMargin = dp(10);
+                root.addView(hang, hl);
+                hang.setOnClickListener(v -> {
+                    fire(callDeclinePi);
+                    endCallSoon(serial, 700);
+                });
+            }
+        }
+
+        attachTap(root, null, openCall);
+
+        int g = glowPx();
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int windowW = Math.min(screenW - dp(16), dp(callIncoming ? 400 : 290) + 2 * g);
+        FrameLayout outer = wrapGlow(root, true, dp(callIncoming ? 32 : 24), GREEN);
+        outer.setAlpha(0f);
+        if (!addWindow(outer, windowW)) return;
+        island = outer;
+        mode = CALL;
+        popIn(outer);
+
+        if (callIncoming) {
+            glowPulse = ObjectAnimator.ofFloat(glow, View.ALPHA, 0.3f, 1f);
+            glowPulse.setDuration(800);
+            glowPulse.setRepeatMode(ObjectAnimator.REVERSE);
+            glowPulse.setRepeatCount(ObjectAnimator.INFINITE);
+            glowPulse.setInterpolator(new LinearInterpolator());
+            glowPulse.start();
+            if (answerPulse != null) answerPulse.start();
+        }
+
+        h.removeCallbacks(callTimeout);
+        if (callDemo) h.postDelayed(callTimeout, callIncoming ? 9000 : 6000);
+        else if (callIncoming) h.postDelayed(callTimeout, 60000);
+    }
+
+    private void endCallSoon(final int serial, long delayMs) {
+        h.postDelayed(() -> {
+            if (serial == callSerial && mode == CALL && callIncoming) {
+                callActive = false;
+                callDemo = false;
+                callKey = null;
+                removeNow();
+                restoreBase();
+            } else if (serial == callSerial && mode == CALL && callDemo) {
+                callTimeout.run();
+            }
+        }, delayMs);
+    }
+
+    private void restoreBase() {
+        if (callActive) {
+            if (mode == NONE) showCall();
+            return;
+        }
+        if (musicActive) ensureMusic();
     }
 
     // ---------- media sessions ----------
@@ -375,10 +848,6 @@ public class IslandService extends NotificationListenerService {
         return t + "|" + (a == null ? "" : a);
     }
 
-    private void restoreMusic() {
-        if (musicActive) ensureMusic();
-    }
-
     private void openMusicApp() {
         if (mc == null) return;
         try {
@@ -400,7 +869,7 @@ public class IslandService extends NotificationListenerService {
     // ---------- music island ----------
 
     private void ensureMusic() {
-        if (mode == NOTIF) return;
+        if (mode == NOTIF || mode == CALL) return;
         if (!canShow()) return;
         if (mc == null) return;
         if (wm == null) wm = (WindowManager) getSystemService(WINDOW_SERVICE);
@@ -410,8 +879,9 @@ public class IslandService extends NotificationListenerService {
             return;
         }
 
-        LinearLayout p = buildMusicPill();
-        FrameLayout outer = wrapGlow(p, true, dp(20)); // 🔴 fillWidth = true kiya gaya hai
+        curSkin = pickSkin();
+        LinearLayout p = buildMusicPill(curSkin);
+        FrameLayout outer = wrapGlow(p, true, dp(22), curSkin.accent);
         glowPulse = ObjectAnimator.ofFloat(glow, View.ALPHA, 0.45f, 1f);
         glowPulse.setDuration(1400);
         glowPulse.setRepeatMode(ObjectAnimator.REVERSE);
@@ -419,17 +889,12 @@ public class IslandService extends NotificationListenerService {
         glowPulse.setInterpolator(new LinearInterpolator());
 
         outer.setAlpha(0f);
-        
-        int g = glowPx();
+
         int screenW = getResources().getDisplayMetrics().widthPixels;
-        
-        // Default sizes set karna
         if (expandedWidth <= 0) expandedWidth = Math.min(screenW - dp(16), dp(380));
         if (compactWidth <= 0) compactWidth = dp(240);
 
-        int initialW = expandedWidth;
-
-        if (!addWindow(outer, initialW)) return;
+        if (!addWindow(outer, compactWidth)) return;
         island = outer;
         pill = p;
         mode = MUSIC;
@@ -444,26 +909,20 @@ public class IslandService extends NotificationListenerService {
         }
     }
 
-    private LinearLayout buildMusicPill() {
+    private LinearLayout buildMusicPill(Skin sk) {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(12), dp(8), dp(12), dp(8));
-        bgDrawable = new GradientDrawable();
-        bgDrawable.setOrientation(GradientDrawable.Orientation.LEFT_RIGHT);
-        bgDrawable.setColors(GRAD);
-        bgDrawable.setCornerRadius(dp(20));
-        bgDrawable.setStroke(dp(1), Color.parseColor("#665AB0FF"));
+        bgDrawable = skinBg(sk, dp(22), GradientDrawable.Orientation.LEFT_RIGHT);
         root.setBackground(bgDrawable);
 
-        // chhota pill
+        // compact pill
         compactRow = new LinearLayout(this);
         compactRow.setOrientation(LinearLayout.HORIZONTAL);
         compactRow.setGravity(Gravity.CENTER_VERTICAL);
         artSmall = roundImage(dp(13));
-        
         compactRow.addView(artSmall, new LinearLayout.LayoutParams(dp(30), dp(30)));
 
-        // 🔴 Chhote pill me text add kiya
         compactTitle = new TextView(this);
         compactTitle.setTextColor(Color.WHITE);
         compactTitle.setTextSize(13);
@@ -475,11 +934,11 @@ public class IslandService extends NotificationListenerService {
         ctlp.rightMargin = dp(10);
         compactRow.addView(compactTitle, ctlp);
 
-        barsSmall = new Bars(this);
+        barsSmall = new Bars(this, sk.accent);
         compactRow.addView(barsSmall, new LinearLayout.LayoutParams(dp(20), dp(18)));
         root.addView(compactRow);
 
-        // bada player
+        // expanded player
         expandedBox = new LinearLayout(this);
         expandedBox.setOrientation(LinearLayout.VERTICAL);
         expandedBox.setVisibility(View.GONE);
@@ -488,7 +947,6 @@ public class IslandService extends NotificationListenerService {
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
         artBig = roundImage(dp(28));
-        
         head.addView(artBig, new LinearLayout.LayoutParams(dp(56), dp(56)));
 
         LinearLayout col = new LinearLayout(this);
@@ -496,36 +954,49 @@ public class IslandService extends NotificationListenerService {
         col.setPadding(dp(14), 0, dp(8), 0);
         tvTitle = new TextView(this);
         tvTitle.setTextColor(Color.WHITE);
-        tvTitle.setTextSize(16); 
+        tvTitle.setTextSize(16);
         tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
         tvTitle.setSingleLine(true);
         tvTitle.setEllipsize(TextUtils.TruncateAt.END);
         col.addView(tvTitle);
         tvArtist = new TextView(this);
-        tvArtist.setTextColor(Color.parseColor("#9DB7E8"));
-        tvArtist.setTextSize(13); 
+        tvArtist.setTextColor(SUB_TEXT);
+        tvArtist.setTextSize(13);
         tvArtist.setSingleLine(true);
         tvArtist.setEllipsize(TextUtils.TruncateAt.END);
         col.addView(tvArtist);
         head.addView(col, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        barsBig = new Bars(this);
+        barsBig = new Bars(this, sk.accent);
         head.addView(barsBig, new LinearLayout.LayoutParams(dp(22), dp(18)));
         expandedBox.addView(head);
 
-        progress = new ProgBar(this);
+        progress = new ProgBar(this, sk.accent);
+        progress.setSeekCb(new ProgBar.SeekCb() {
+            @Override
+            public void onScrub(long ms) {
+                if (tvPos != null) tvPos.setText(fmt(ms));
+                bump();
+            }
+
+            @Override
+            public void onSeek(long ms) {
+                if (mc != null) mc.getTransportControls().seekTo(ms);
+                bump();
+            }
+        });
         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(18));
-        plp.topMargin = dp(10);
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(26));
+        plp.topMargin = dp(6);
         expandedBox.addView(progress, plp);
 
         LinearLayout times = new LinearLayout(this);
         times.setOrientation(LinearLayout.HORIZONTAL);
         tvPos = new TextView(this);
-        tvPos.setTextColor(Color.parseColor("#9DB7E8"));
+        tvPos.setTextColor(SUB_TEXT);
         tvPos.setTextSize(11);
         tvTotal = new TextView(this);
-        tvTotal.setTextColor(Color.parseColor("#9DB7E8"));
+        tvTotal.setTextColor(SUB_TEXT);
         tvTotal.setTextSize(11);
         tvTotal.setGravity(Gravity.END);
         times.addView(tvPos, new LinearLayout.LayoutParams(0,
@@ -537,9 +1008,9 @@ public class IslandService extends NotificationListenerService {
         LinearLayout ctl = new LinearLayout(this);
         ctl.setOrientation(LinearLayout.HORIZONTAL);
         ctl.setGravity(Gravity.CENTER);
-        btnPrev = new Ctl(this, 0);
-        btnPlay = new Ctl(this, 2);
-        btnNext = new Ctl(this, 3);
+        btnPrev = new Ctl(this, 0, sk.accent);
+        btnPlay = new Ctl(this, 2, sk.accent);
+        btnNext = new Ctl(this, 3, sk.accent);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(dp(60), dp(46));
         LinearLayout.LayoutParams plp2 = new LinearLayout.LayoutParams(dp(60), dp(60));
         plp2.leftMargin = dp(10);
@@ -569,6 +1040,7 @@ public class IslandService extends NotificationListenerService {
             bump();
         });
 
+        // single tap = expand / collapse, double tap = open the music app
         attachTap(root, () -> {
             if (expanded) setExpanded(false);
             else expandTemp();
@@ -616,7 +1088,7 @@ public class IslandService extends NotificationListenerService {
             h.removeCallbacks(collapseR);
         }
 
-        try { curWm.updateViewLayout(island, lp); } catch (Exception ignored) {}
+        try { curWm.updateViewLayout(island, lp); } catch (Exception ignored) { }
         applyAnim();
         popIn(island);
     }
@@ -627,10 +1099,9 @@ public class IslandService extends NotificationListenerService {
         String title = m == null ? null : m.getString(MediaMetadata.METADATA_KEY_TITLE);
         String artist = m == null ? null : m.getString(MediaMetadata.METADATA_KEY_ARTIST);
         if (artist == null && m != null) artist = m.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST);
-        
-        // 🔴 Dono jagah text set kiya
+
         if (compactTitle != null) compactTitle.setText(title == null ? "Playing" : title);
-        if (tvTitle != null) tvTitle.setText(title == null ? "Playing" : title);
+        tvTitle.setText(title == null ? "Playing" : title);
         tvArtist.setText(artist == null ? "" : artist);
 
         Bitmap bmp = null;
@@ -658,14 +1129,9 @@ public class IslandService extends NotificationListenerService {
         if (progress == null || mc == null) return;
         PlaybackState s = mc.getPlaybackState();
         MediaMetadata m = mc.getMetadata();
-        
+
         long dur = 0;
-        if (m != null) {
-            dur = m.getLong(MediaMetadata.METADATA_KEY_DURATION);
-        }
-        if (dur <= 0 && s != null && s.getExtras() != null) {
-            dur = s.getExtras().getLong("android.media.metadata.DURATION", 0);
-        }
+        if (m != null) dur = m.getLong(MediaMetadata.METADATA_KEY_DURATION);
 
         long pos = 0;
         if (s != null) {
@@ -675,16 +1141,16 @@ public class IslandService extends NotificationListenerService {
                 pos += (long) (dt * s.getPlaybackSpeed());
             }
         }
-        
+
         if (dur > 0) {
             pos = Math.max(0, Math.min(pos, dur));
             progress.setProgress(pos, dur, isPlaying());
             tvTotal.setText(fmt(dur));
         } else {
             progress.setProgress(0, 0, false);
-            tvTotal.setText("--:--"); 
+            tvTotal.setText("--:--");
         }
-        tvPos.setText(fmt(pos));
+        if (!progress.isDragging()) tvPos.setText(fmt(pos));
     }
 
     private String fmt(long ms) {
@@ -710,6 +1176,8 @@ public class IslandService extends NotificationListenerService {
         }
     }
 
+    // ---------- window helpers ----------
+
     private int dp(int v) {
         return (int) (v * getResources().getDisplayMetrics().density);
     }
@@ -722,48 +1190,42 @@ public class IslandService extends NotificationListenerService {
         return IslandAccess.instance != null || Settings.canDrawOverlays(this);
     }
 
-    private FrameLayout wrapGlow(View pillView, boolean fillWidth, float corner) {
+    private FrameLayout wrapGlow(final View pillView, final boolean fillWidth, float corner, int color) {
         int g = glowPx();
+        final Glow gv = new Glow(this, g, corner, color);
         FrameLayout f = new FrameLayout(this) {
             @Override
             protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-                int width = 0;
-                int height = 0;
-
                 measureChildWithMargins(pillView, widthMeasureSpec, 0, heightMeasureSpec, 0);
                 FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) pillView.getLayoutParams();
 
+                int width;
                 if (fillWidth) {
                     width = MeasureSpec.getSize(widthMeasureSpec);
                 } else {
                     width = pillView.getMeasuredWidth() + lp.leftMargin + lp.rightMargin;
                 }
-                height = pillView.getMeasuredHeight() + lp.topMargin + lp.bottomMargin;
+                int height = pillView.getMeasuredHeight() + lp.topMargin + lp.bottomMargin;
 
                 setMeasuredDimension(
                         resolveSize(width, widthMeasureSpec),
-                        resolveSize(height, heightMeasureSpec)
-                );
+                        resolveSize(height, heightMeasureSpec));
 
-                if (glow != null) {
-                    glow.measure(
-                            MeasureSpec.makeMeasureSpec(getMeasuredWidth(), MeasureSpec.EXACTLY),
-                            MeasureSpec.makeMeasureSpec(getMeasuredHeight(), MeasureSpec.EXACTLY)
-                    );
-                }
+                gv.measure(
+                        MeasureSpec.makeMeasureSpec(getMeasuredWidth(), MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(getMeasuredHeight(), MeasureSpec.EXACTLY));
             }
         };
-        
-        glow = new Glow(this, g, corner);
-        f.addView(glow, new FrameLayout.LayoutParams(
+        glow = gv;
+        f.addView(gv, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        
+
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 fillWidth ? FrameLayout.LayoutParams.MATCH_PARENT : FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT);
         lp.setMargins(g, g, g, g);
-        lp.gravity = Gravity.CENTER_HORIZONTAL | Gravity.TOP; 
-        
+        lp.gravity = Gravity.CENTER_HORIZONTAL | Gravity.TOP;
+
         f.addView(pillView, lp);
         return f;
     }
@@ -776,7 +1238,7 @@ public class IslandService extends NotificationListenerService {
         int type = acc != null
                 ? WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
                 : WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
-                
+
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 width,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -786,7 +1248,7 @@ public class IslandService extends NotificationListenerService {
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                         | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED,
                 PixelFormat.TRANSLUCENT);
-                
+
         lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         lp.y = dp(8) - glowPx();
         try {
@@ -849,7 +1311,11 @@ public class IslandService extends NotificationListenerService {
             island = null;
         }
         if (glowPulse != null) glowPulse.cancel();
+        if (answerPulse != null) answerPulse.cancel();
+        if (chrono != null) chrono.stop();
         glowPulse = null;
+        answerPulse = null;
+        chrono = null;
         glow = null;
         pill = null;
         barsSmall = null;
@@ -878,17 +1344,18 @@ public class IslandService extends NotificationListenerService {
 
     // ---------- drawn views ----------
 
+    /** Soft coloured halo around the pill. */
     static class Glow extends View {
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF r = new RectF();
         private final int pad;
         private float corner;
 
-        Glow(Context c, int pad, float corner) {
+        Glow(Context c, int pad, float corner, int color) {
             super(c);
             this.pad = pad;
             this.corner = corner;
-            p.setColor(Color.parseColor("#2F80FF"));
+            p.setColor(color);
         }
 
         void setCorner(float c) {
@@ -899,7 +1366,7 @@ public class IslandService extends NotificationListenerService {
         @Override
         protected void onDraw(Canvas cv) {
             float w = getWidth(), hh = getHeight();
-            if (w == 0 || hh == 0) return; 
+            if (w == 0 || hh == 0) return;
             int steps = 8;
             for (int i = steps; i >= 1; i--) {
                 float t = i / (float) (steps + 1);
@@ -911,15 +1378,16 @@ public class IslandService extends NotificationListenerService {
         }
     }
 
+    /** Three bouncing equaliser bars. Redraws only while playing and visible. */
     static class Bars extends View {
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint halo = new Paint(Paint.ANTI_ALIAS_FLAG);
         private boolean playing;
 
-        Bars(Context c) {
+        Bars(Context c, int accent) {
             super(c);
-            p.setColor(Color.parseColor("#5AB0FF"));
-            halo.setColor(Color.parseColor("#5AB0FF"));
+            p.setColor(accent);
+            halo.setColor(accent);
             halo.setAlpha(70);
         }
 
@@ -962,17 +1430,24 @@ public class IslandService extends NotificationListenerService {
         }
     }
 
+    /** Straight progress line with a knob. Tap or drag on it to seek. */
     static class ProgBar extends View {
+        interface SeekCb {
+            void onScrub(long ms);
+            void onSeek(long ms);
+        }
+
         private final Paint rest = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint played = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint glowP = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint knob = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint halo = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float d;
-        private long posMs, durMs, t0;
-        private boolean playing;
+        private long posMs, durMs, t0, dragMs;
+        private boolean playing, dragging;
+        private SeekCb cb;
 
-        ProgBar(Context c) {
+        ProgBar(Context c, int accent) {
             super(c);
             d = c.getResources().getDisplayMetrics().density;
             rest.setStyle(Paint.Style.STROKE);
@@ -982,23 +1457,75 @@ public class IslandService extends NotificationListenerService {
             played.setStyle(Paint.Style.STROKE);
             played.setStrokeWidth(3f * d);
             played.setStrokeCap(Paint.Cap.ROUND);
-            played.setColor(Color.parseColor("#6FB1FF"));
+            played.setColor(accent);
             glowP.setStyle(Paint.Style.STROKE);
             glowP.setStrokeWidth(8f * d);
             glowP.setStrokeCap(Paint.Cap.ROUND);
-            glowP.setColor(Color.parseColor("#6FB1FF"));
+            glowP.setColor(accent);
             glowP.setAlpha(80);
             knob.setColor(Color.WHITE);
-            halo.setColor(Color.parseColor("#6FB1FF"));
+            halo.setColor(accent);
             halo.setAlpha(90);
         }
 
+        void setSeekCb(SeekCb c) {
+            cb = c;
+        }
+
+        boolean isDragging() {
+            return dragging;
+        }
+
         void setProgress(long pos, long dur, boolean isPlaying) {
+            if (dragging) return;
             posMs = pos;
             durMs = dur;
             t0 = SystemClock.elapsedRealtime();
             playing = isPlaying;
             invalidate();
+        }
+
+        private long msFromX(float x) {
+            float x0 = 8f * d, x1 = getWidth() - 8f * d;
+            float f = (x - x0) / Math.max(1f, x1 - x0);
+            f = Math.max(0f, Math.min(1f, f));
+            return (long) (f * durMs);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            if (durMs <= 0) return false;
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                    dragging = true;
+                    dragMs = msFromX(e.getX());
+                    if (cb != null) cb.onScrub(dragMs);
+                    invalidate();
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    if (dragging) {
+                        dragMs = msFromX(e.getX());
+                        if (cb != null) cb.onScrub(dragMs);
+                        invalidate();
+                    }
+                    return true;
+                case MotionEvent.ACTION_UP:
+                    if (dragging) {
+                        dragging = false;
+                        posMs = dragMs;
+                        t0 = SystemClock.elapsedRealtime();
+                        invalidate();
+                        if (cb != null) cb.onSeek(posMs);
+                    }
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    dragging = false;
+                    invalidate();
+                    return true;
+                default:
+                    return super.onTouchEvent(e);
+            }
         }
 
         @Override
@@ -1017,7 +1544,7 @@ public class IslandService extends NotificationListenerService {
         protected void onDraw(Canvas cv) {
             float w = getWidth(), hh = getHeight(), cy = hh / 2f;
             float x0 = 8f * d, x1 = w - 8f * d, len = x1 - x0;
-            long cur = posMs + (playing ? SystemClock.elapsedRealtime() - t0 : 0);
+            long cur = dragging ? dragMs : posMs + (playing ? SystemClock.elapsedRealtime() - t0 : 0);
             float frac = durMs > 0 ? Math.max(0f, Math.min(1f, cur / (float) durMs)) : 0f;
             float px = x0 + len * frac;
 
@@ -1026,20 +1553,21 @@ public class IslandService extends NotificationListenerService {
                 cv.drawLine(x0, cy, px, cy, glowP);
                 cv.drawLine(x0, cy, px, cy, played);
             }
-            cv.drawCircle(px, cy, 9f * d, halo);
-            cv.drawCircle(px, cy, 5f * d, knob);
+            cv.drawCircle(px, cy, (dragging ? 12f : 9f) * d, halo);
+            cv.drawCircle(px, cy, (dragging ? 7f : 5f) * d, knob);
 
-            if (playing) postInvalidateDelayed(250);
+            if (playing && !dragging) postInvalidateDelayed(250);
         }
     }
 
+    /** Previous / play-pause / next button. */
     static class Ctl extends View {
         private int kind;
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint disc = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint halo = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-        Ctl(Context c, int kind) {
+        Ctl(Context c, int kind, int accent) {
             super(c);
             this.kind = kind;
             float d = c.getResources().getDisplayMetrics().density;
@@ -1048,7 +1576,7 @@ public class IslandService extends NotificationListenerService {
             p.setStrokeCap(Paint.Cap.ROUND);
             p.setStrokeWidth(2f * d);
             disc.setColor(Color.WHITE);
-            halo.setColor(Color.parseColor("#5AB0FF"));
+            halo.setColor(accent);
         }
 
         void setKind(int k) {
@@ -1102,6 +1630,152 @@ public class IslandService extends NotificationListenerService {
                             s * 0.2f, s * 0.2f, p);
                     tri(cv, cx - s * 0.35f, cy, s, 1);
                 }
+            }
+        }
+    }
+
+    /** Expanding rings that pulse while the phone is ringing. */
+    static class RingView extends View {
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float d;
+
+        RingView(Context c, int color) {
+            super(c);
+            d = c.getResources().getDisplayMetrics().density;
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(2f * d);
+            p.setColor(color);
+        }
+
+        @Override
+        protected void onDraw(Canvas cv) {
+            float w = getWidth(), hh = getHeight();
+            float cx = w / 2f, cy = hh / 2f;
+            float rMin = Math.min(w, hh) / 3f, rMax = Math.min(w, hh) / 2f - d;
+            float t = (SystemClock.uptimeMillis() % 1600L) / 1600f;
+            for (int k = 0; k < 3; k++) {
+                float ph = (t + k / 3f) % 1f;
+                p.setAlpha((int) (170 * (1f - ph)));
+                cv.drawCircle(cx, cy, rMin + (rMax - rMin) * ph, p);
+            }
+            postInvalidateDelayed(40);
+        }
+    }
+
+    /** Round green answer / red decline button with a handset icon. */
+    static class CallBtn extends View {
+        private final Paint disc = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final boolean answer;
+
+        CallBtn(Context c, boolean answer) {
+            super(c);
+            this.answer = answer;
+            disc.setColor(answer ? GREEN : RED);
+            stroke.setStyle(Paint.Style.STROKE);
+            stroke.setStrokeCap(Paint.Cap.ROUND);
+            stroke.setColor(Color.WHITE);
+        }
+
+        @Override
+        protected void onDraw(Canvas cv) {
+            float w = getWidth(), hh = getHeight();
+            float cx = w / 2f, cy = hh / 2f;
+            float r = Math.min(w, hh) / 2f;
+            cv.drawCircle(cx, cy, r * 0.94f, disc);
+
+            float R = r * 0.5f;
+            stroke.setStrokeWidth(r * 0.2f);
+            cv.save();
+            cv.translate(cx, cy);
+            cv.rotate(answer ? -135f : 0f);
+            cv.translate(0f, R * 0.4f);
+            cv.drawArc(new RectF(-R, -R, R, R), 200f, 140f, false, stroke);
+            float ex = (float) (R * Math.cos(Math.toRadians(200)));
+            float ey = (float) (R * Math.sin(Math.toRadians(200)));
+            cv.drawLine(ex, ey, ex, ey + R * 0.5f, stroke);
+            cv.drawLine(-ex, ey, -ex, ey + R * 0.5f, stroke);
+            cv.restore();
+        }
+    }
+
+    /** Battery icon whose fill animates up to the current level. */
+    static class BatteryView extends View {
+        private final Paint body = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint nub = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint boltFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint boltEdge = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path bolt = new Path();
+        private final int pct;
+        private final boolean plugged;
+        private final float d;
+        private float shown;
+        private ValueAnimator anim;
+
+        BatteryView(Context c, int pct, boolean plugged) {
+            super(c);
+            this.pct = pct;
+            this.plugged = plugged;
+            d = c.getResources().getDisplayMetrics().density;
+            body.setStyle(Paint.Style.STROKE);
+            body.setStrokeWidth(2f * d);
+            body.setColor(0xCCFFFFFF);
+            nub.setColor(0xCCFFFFFF);
+            fill.setColor(pct <= 20 ? RED : 0xFF34D399);
+            boltFill.setColor(Color.WHITE);
+            boltEdge.setStyle(Paint.Style.STROKE);
+            boltEdge.setStrokeWidth(1.2f * d);
+            boltEdge.setStrokeJoin(Paint.Join.ROUND);
+            boltEdge.setColor(0xFF0B1B3F);
+        }
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            anim = ValueAnimator.ofFloat(0f, 1f);
+            anim.setDuration(900);
+            anim.addUpdateListener(a -> {
+                shown = (Float) a.getAnimatedValue();
+                invalidate();
+            });
+            anim.start();
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            if (anim != null) anim.cancel();
+            super.onDetachedFromWindow();
+        }
+
+        @Override
+        protected void onDraw(Canvas cv) {
+            float w = getWidth(), hh = getHeight();
+            float nubW = 3f * d;
+            float bw = w - nubW;
+            RectF r = new RectF(1.5f * d, 1.5f * d, bw - 1.5f * d, hh - 1.5f * d);
+            cv.drawRoundRect(r, 6f * d, 6f * d, body);
+            cv.drawRoundRect(new RectF(bw, hh * 0.32f, w, hh * 0.68f), 2f * d, 2f * d, nub);
+
+            float left = r.left + 2.5f * d, right = r.right - 2.5f * d;
+            float top = r.top + 2.5f * d, bottom = r.bottom - 2.5f * d;
+            float frac = Math.max(0.04f, pct / 100f) * shown;
+            cv.drawRoundRect(new RectF(left, top, left + (right - left) * frac, bottom),
+                    3f * d, 3f * d, fill);
+
+            if (plugged) {
+                float cx = (r.left + r.right) / 2f, cy = (r.top + r.bottom) / 2f;
+                float s = r.height() * 0.42f;
+                bolt.reset();
+                bolt.moveTo(cx + 0.15f * s, cy - 1.0f * s);
+                bolt.lineTo(cx - 0.55f * s, cy + 0.1f * s);
+                bolt.lineTo(cx - 0.05f * s, cy + 0.1f * s);
+                bolt.lineTo(cx - 0.20f * s, cy + 1.0f * s);
+                bolt.lineTo(cx + 0.55f * s, cy - 0.15f * s);
+                bolt.lineTo(cx + 0.05f * s, cy - 0.15f * s);
+                bolt.close();
+                cv.drawPath(bolt, boltFill);
+                cv.drawPath(bolt, boltEdge);
             }
         }
     }
